@@ -72,3 +72,8 @@ csc /target:winexe /out:DeepSeekLauncher.exe ^
 ## 交流
 
 AI交流QQ群：37010871
+
+## 掉线说明
+
+- DSH 以独立日志文件方式启动（`%LOCALAPPDATA%\DeepSeekLauncher\dsh-web-<端口>.log`），不再把 stdout/stderr 接到启动器管道上；启动器退出不会导致 DSH 写日志时 EPIPE 崩溃。
+- 若 DSH 掉线且启动器仍在运行（托盘），会按设置自动重启；手动点「关闭」不会触发自动重启。

@@ -38,6 +38,8 @@ namespace DshLauncher
         private int cachedPid = 0;
         private Process serverProc;
         private volatile string capturedUrl = null;
+        private string dshLogPath = null;
+        private long logOffset = 0;
         private bool busy = false;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
@@ -122,7 +124,7 @@ namespace DshLauncher
 
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 2000;
-            timer.Tick += delegate { RefreshStatus(); };
+            timer.Tick += delegate { RefreshStatus(); PumpLog(); };
             Shown += delegate
             {
                 RefreshStatus();
@@ -640,23 +642,43 @@ namespace DshLauncher
             return 0;
         }
 
-        private void OnOutput(object sender, DataReceivedEventArgs e)
+        private string LauncherDataDir()
         {
-            if (e.Data == null) return;
-            string line = e.Data;
-            Dbg("OUT: " + line);
-            if (line.StartsWith("dsh web: http"))
-            {
-                capturedUrl = line.Substring("dsh web: ".Length).Trim();
-            }
-            Log(line);
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher");
+            try { Directory.CreateDirectory(dir); } catch { }
+            return dir;
         }
 
-        private void OnError(object sender, DataReceivedEventArgs e)
+        private void PumpLog()
         {
-            if (e.Data == null) return;
-            Dbg("ERR: " + e.Data);
-            Log(e.Data);
+            if (string.IsNullOrEmpty(dshLogPath)) return;
+            try
+            {
+                if (!File.Exists(dshLogPath)) return;
+                using (FileStream fs = new FileStream(dshLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (fs.Length <= logOffset) return;
+                    long len = fs.Length - logOffset;
+                    if (len > 65536) { logOffset = fs.Length - 65536; len = 65536; }
+                    fs.Seek(logOffset, SeekOrigin.Begin);
+                    byte[] buf = new byte[(int)len];
+                    int read = fs.Read(buf, 0, (int)len);
+                    int lastNl = Array.LastIndexOf(buf, (byte)10, read - 1);
+                    if (lastNl < 0) return;
+                    string chunk = Encoding.UTF8.GetString(buf, 0, lastNl + 1);
+                    logOffset += lastNl + 1;
+                    string[] lines = chunk.Split('\n');
+                    foreach (string raw in lines)
+                    {
+                        string line = raw.TrimEnd('\r');
+                        if (line.Length == 0) continue;
+                        if (capturedUrl == null && line.StartsWith("dsh web: http"))
+                            capturedUrl = line.Substring("dsh web: ".Length).Trim();
+                        Log(line);
+                    }
+                }
+            }
+            catch { }
         }
 
         private void DoStart()
@@ -701,6 +723,7 @@ namespace DshLauncher
             }
             else
             {
+                PumpLog();
                 Log("启动失败（端口未监听），请查看上面的日志");
                 ShowError("启动失败：端口未监听，请查看日志。");
             }
@@ -712,26 +735,31 @@ namespace DshLauncher
         {
             capturedUrl = null;
             Dbg("TryStart port=" + port + " file=" + spec.FileName + " args=" + spec.Arguments);
+            string dataDir = LauncherDataDir();
+            dshLogPath = Path.Combine(dataDir, "dsh-web-" + port + ".log");
+            logOffset = 0;
+            try { if (File.Exists(dshLogPath)) File.Delete(dshLogPath); } catch { }
+
+            // 用批处理把 DSH 的输出重定向到日志文件，而不是管道回启动器：
+            // 即使启动器退出、管道关闭，DSH 也不会因写 stdout/stderr 触发 EPIPE 崩溃。
+            string bat = Path.Combine(dataDir, "run-dsh-" + port + ".cmd");
+            StringBuilder sb = new StringBuilder();
+            sb.Append("@echo off\r\n");
+            sb.Append("cd /d \"" + spec.WorkingDirectory + "\"\r\n");
+            sb.Append("\"" + spec.FileName + "\" " + spec.Arguments + " >> \"" + dshLogPath + "\" 2>&1\r\n");
+            try { File.WriteAllText(bat, sb.ToString(), new ASCIIEncoding()); }
+            catch (Exception ex) { Log("写入启动脚本失败：" + ex.Message); return false; }
+
             ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = spec.FileName;
-            psi.Arguments = spec.Arguments;
+            psi.FileName = "cmd.exe";
+            psi.Arguments = "/c \"\"" + bat + "\"\"";
             psi.WorkingDirectory = spec.WorkingDirectory;
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
-            psi.RedirectStandardOutput = true;
-            psi.RedirectStandardError = true;
-            psi.StandardOutputEncoding = Encoding.UTF8;
-            psi.StandardErrorEncoding = Encoding.UTF8;
             try
             {
-                serverProc = new Process();
-                serverProc.StartInfo = psi;
-                serverProc.OutputDataReceived += OnOutput;
-                serverProc.ErrorDataReceived += OnError;
-                serverProc.Start();
+                serverProc = Process.Start(psi);
                 Dbg("started pid=" + serverProc.Id);
-                serverProc.BeginOutputReadLine();
-                serverProc.BeginErrorReadLine();
             }
             catch (Exception ex)
             {
@@ -742,6 +770,7 @@ namespace DshLauncher
             while (sw.Elapsed.TotalSeconds < 240)
             {
                 Application.DoEvents();
+                PumpLog();
                 if (IsListening()) break;
                 try { if (serverProc.HasExited) break; } catch { }
                 Thread.Sleep(200);
@@ -752,14 +781,17 @@ namespace DshLauncher
             if (!IsListening())
             {
                 Thread.Sleep(500);
+                PumpLog();
                 return false;
             }
             sw.Restart();
             while (sw.Elapsed.TotalSeconds < 10 && capturedUrl == null)
             {
                 Application.DoEvents();
+                PumpLog();
                 Thread.Sleep(100);
             }
+            PumpLog();
             currentUrl = capturedUrl != null ? capturedUrl : "http://127.0.0.1:" + port;
             cachedPid = FindPid();
             Dbg("pid=" + cachedPid + " url=" + currentUrl);
