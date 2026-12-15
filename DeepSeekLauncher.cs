@@ -1296,6 +1296,7 @@ namespace DshLauncher
             {
                 watchdogFails = 0;
                 watchdogNext = DateTime.MinValue;
+                desiredRunning = true;
                 if (cachedPid == 0) cachedPid = FindPid();
                 string txt = "状态：运行中" + (cachedPid != 0 ? "   PID " + cachedPid : "");
                 if (lblStatus.Text != txt)
