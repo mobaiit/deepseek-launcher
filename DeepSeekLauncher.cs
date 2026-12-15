@@ -28,6 +28,7 @@ namespace DshLauncher
         private TextBox txtLog;
         private Button btnStart, btnRestart, btnStop, btnOpen, btnExport, btnImport;
         private PictureBox picLogo;
+        private LinkLabel lblQq;
         private System.Windows.Forms.Timer timer;
         private string currentUrl;
         private int cachedPid = 0;
@@ -45,7 +46,7 @@ namespace DshLauncher
         private void BuildUi()
         {
             Text = "DeepSeek 启动器";
-            Size = new Size(520, 470);
+            Size = new Size(520, 500);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -94,6 +95,18 @@ namespace DshLauncher
             txtLog.Size = new Size(462, 210);
             txtLog.Font = new Font("Consolas", 9f);
             Controls.Add(txtLog);
+
+            lblQq = new LinkLabel();
+            lblQq.AutoSize = true;
+            lblQq.Location = new Point(20, 402);
+            lblQq.Text = "AI交流QQ群：37010871";
+            lblQq.Font = new Font("Microsoft YaHei UI", 9f);
+            lblQq.LinkClicked += delegate
+            {
+                try { Clipboard.SetText("37010871"); Log("已复制 QQ 群号：37010871"); }
+                catch { }
+            };
+            Controls.Add(lblQq);
 
             btnStart.Click += delegate { DoStart(); };
             btnExport.Click += delegate { ExportProviders(); };

@@ -64,3 +64,7 @@ csc /target:winexe /out:DeepSeekLauncher.exe ^
 
 - **点“关闭”提示“无法结束 PID”**：DSH 进程若以管理员身份运行，普通权限结束不了；新版会自动请求 UAC 提权，允许即可。
 - **启动报 `EPERM ... cordis.yml`**：exe 所在目录若被设置了低完整性级别（Low integrity，常见于某些沙箱工作区），从该目录启动的 exe 也会以低权限运行，写不了 `%USERPROFILE%\.dsh`。解决方法：把 exe 复制到桌面或其他普通目录再运行，或执行 `icacls DeepSeekLauncher.exe /setintegritylevel Medium`。
+
+## 交流
+
+AI交流QQ群：37010871
