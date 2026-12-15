@@ -19,6 +19,8 @@
    - 未检测到 Node.js / DSH → 弹窗询问，确认后自动下载 Node.js 便携版（约 30 MB，解压到 `%LOCALAPPDATA%\DeepSeekLauncher`，免管理员权限），随后执行 `npx -y @deepseek-ai/dsh web` 拉取并启动 DSH。
 3. 首次使用需联网下载 Node / DSH；之后有缓存，无需重复下载。
 
+
+> 如果 DSH 进程是以管理员权限运行的，点「关闭/重启」时会弹出 UAC 提示请求管理员权限，允许即可。
 ## 查找顺序
 
 1. 环境变量 `DSH_NODE_EXECUTABLE` / `DSH_INSTALL_DIR`

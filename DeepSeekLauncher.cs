@@ -446,6 +446,7 @@ namespace DshLauncher
             if (!IsListening())
             {
                 Log("启动失败（端口未监听），请查看上面的日志");
+                ShowError("启动失败：端口未监听，请查看日志。");
                 RefreshStatus();
                 return;
             }
@@ -463,6 +464,64 @@ namespace DshLauncher
             RefreshStatus();
         }
 
+        private void ShowError(string msg)
+        {
+            try
+            {
+                if (txtLog != null && txtLog.IsHandleCreated)
+                    MessageBox.Show(this, msg, "DeepSeek 启动器", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch { }
+        }
+
+        private void WaitClosed(int seconds)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            while (sw.Elapsed.TotalSeconds < seconds && IsListening())
+            {
+                Application.DoEvents();
+                Thread.Sleep(200);
+            }
+        }
+
+        private string RunTaskkill(int pid, bool elevate)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("taskkill.exe", "/PID " + pid + " /T /F");
+                psi.UseShellExecute = elevate;
+                if (elevate)
+                {
+                    psi.Verb = "runas";
+                    psi.WindowStyle = ProcessWindowStyle.Hidden;
+                }
+                else
+                {
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                }
+                using (Process p = Process.Start(psi))
+                {
+                    string err = "";
+                    if (!elevate)
+                    {
+                        err = p.StandardError.ReadToEnd();
+                        p.WaitForExit(5000);
+                    }
+                    else
+                    {
+                        p.WaitForExit(30000);
+                    }
+                    return err;
+                }
+            }
+            catch (Exception ex)
+            {
+                return ex.Message;
+            }
+        }
+
         private void DoStop()
         {
             int pid = IsListening() ? FindPid() : 0;
@@ -474,22 +533,27 @@ namespace DshLauncher
                 RefreshStatus();
                 return;
             }
-            try
+            string err = RunTaskkill(pid, false);
+            WaitClosed(5);
+            if (IsListening())
             {
-                ProcessStartInfo psi = new ProcessStartInfo("taskkill.exe", "/PID " + pid + " /T /F");
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                using (Process p = Process.Start(psi)) { p.WaitForExit(5000); }
+                Log("普通权限无法结束 PID " + pid + "，正在请求管理员权限（UAC）…");
+                err = RunTaskkill(pid, true);
+                WaitClosed(20);
             }
-            catch { }
-            Stopwatch sw = Stopwatch.StartNew();
-            while (sw.Elapsed.TotalSeconds < 15 && IsListening())
+            if (IsListening())
             {
-                Application.DoEvents();
-                Thread.Sleep(200);
+                string msg = "无法结束 PID " + pid + "。";
+                if (!string.IsNullOrEmpty(err) && err.Trim().Length > 0) msg += "\n" + err.Trim();
+                msg += "\n\n请右键启动器选择“以管理员身份运行”后再试。";
+                Log(msg);
+                ShowError(msg);
             }
-            if (IsListening()) Log("无法结束 PID " + pid);
-            else { cachedPid = 0; Log("已关闭"); }
+            else
+            {
+                cachedPid = 0;
+                Log("已关闭");
+            }
             RefreshStatus();
         }
 
