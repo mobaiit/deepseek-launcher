@@ -9,6 +9,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
+using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 
 namespace DshLauncher
@@ -26,87 +28,104 @@ namespace DshLauncher
         private Label lblStatus;
         private Label lblUrl;
         private TextBox txtLog;
-        private Button btnStart, btnRestart, btnStop, btnOpen, btnExport, btnImport;
+        private Button btnStart, btnRestart, btnStop, btnOpen, btnExport, btnImport, btnSettings;
         private PictureBox picLogo;
         private LinkLabel lblQq;
+        private Button btnNavStatus, btnNavSettings, btnNavAbout;
+        private Panel pageStatus, pageSettings, pageAbout;
         private System.Windows.Forms.Timer timer;
         private string currentUrl;
         private int cachedPid = 0;
         private Process serverProc;
         private volatile string capturedUrl = null;
         private bool busy = false;
+        private NotifyIcon trayIcon;
+        private ContextMenuStrip trayMenu;
+        private bool exiting = false;
+        private bool startHidden = false;
+        private bool desiredRunning = false;
+        private int watchdogFails = 0;
+        private DateTime watchdogNext = DateTime.MinValue;
+        private bool setAutoStart = false;
+        private bool setMinimizeToTray = true;
+        private bool setAutoStartDsh = true;
+        private bool setWatchdog = true;
+        public bool ShowSettingsOnStart = false;
+        public int StartPage = 0;
 
-        public MainForm(int p)
+        public MainForm(int p, bool tray)
         {
             port = p;
+            startHidden = tray;
             currentUrl = "http://127.0.0.1:" + port;
+            LoadSettings();
             BuildUi();
+            InitTray();
         }
 
         private void BuildUi()
         {
             Text = "DeepSeek 启动器";
-            Size = new Size(520, 470);
+            Size = new Size(600, 470);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             Font = new Font("Microsoft YaHei UI", 10f);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            picLogo = new PictureBox();
-            picLogo.Location = new Point(20, 14);
-            picLogo.Size = new Size(56, 56);
-            picLogo.SizeMode = PictureBoxSizeMode.Zoom;
+            Panel content = new Panel();
+            content.Dock = DockStyle.Fill;
+            content.BackColor = Color.FromArgb(250, 251, 252);
+            Controls.Add(content);
+
+            Panel side = new Panel();
+            side.Dock = DockStyle.Left;
+            side.Width = 150;
+            side.BackColor = Color.FromArgb(240, 241, 244);
+            Controls.Add(side);
+
+            PictureBox sideLogo = new PictureBox();
+            sideLogo.Location = new Point(14, 14);
+            sideLogo.Size = new Size(28, 28);
+            sideLogo.SizeMode = PictureBoxSizeMode.Zoom;
             try
             {
                 Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("deepseek-logo.png");
-                if (s != null) { picLogo.Image = Image.FromStream(s); }
+                if (s != null) sideLogo.Image = Image.FromStream(s);
             }
             catch { }
-            Controls.Add(picLogo);
+            side.Controls.Add(sideLogo);
 
-            lblStatus = new Label();
-            lblStatus.AutoSize = true;
-            lblStatus.Location = new Point(88, 18);
-            lblStatus.Text = "状态：检测中…";
-            Controls.Add(lblStatus);
+            Label sideTitle = new Label();
+            sideTitle.Text = "DeepSeek 启动器";
+            sideTitle.Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+            sideTitle.AutoSize = true;
+            sideTitle.Location = new Point(16, 46);
+            side.Controls.Add(sideTitle);
 
-            lblUrl = new Label();
-            lblUrl.AutoSize = true;
-            lblUrl.Location = new Point(88, 50);
-            lblUrl.ForeColor = Color.DimGray;
-            lblUrl.Text = "http://127.0.0.1:" + port;
-            Controls.Add(lblUrl);
+            btnNavStatus = MakeNav(side, "Harness 状态", 82);
+            btnNavSettings = MakeNav(side, "设置", 126);
+            btnNavAbout = MakeNav(side, "关于", 170);
 
-            btnStart = NewButton("启动", 20);
-            btnRestart = NewButton("重启", 138);
-            btnStop = NewButton("关闭", 256);
-            btnOpen = NewButton("打开界面", 374);
-            btnExport = NewButton("导出配置", 20);
-            btnExport.Location = new Point(20, 132);
-            btnImport = NewButton("导入配置", 138);
-            btnImport.Location = new Point(138, 132);
+            pageStatus = new Panel();
+            pageStatus.Dock = DockStyle.Fill;
+            pageStatus.BackColor = Color.FromArgb(250, 251, 252);
+            content.Controls.Add(pageStatus);
+            pageSettings = new Panel();
+            pageSettings.Dock = DockStyle.Fill;
+            pageSettings.BackColor = Color.FromArgb(250, 251, 252);
+            pageSettings.Visible = false;
+            content.Controls.Add(pageSettings);
+            pageAbout = new Panel();
+            pageAbout.Dock = DockStyle.Fill;
+            pageAbout.BackColor = Color.FromArgb(250, 251, 252);
+            pageAbout.Visible = false;
+            content.Controls.Add(pageAbout);
 
-            txtLog = new TextBox();
-            txtLog.Multiline = true;
-            txtLog.ReadOnly = true;
-            txtLog.ScrollBars = ScrollBars.Vertical;
-            txtLog.Location = new Point(20, 182);
-            txtLog.Size = new Size(462, 210);
-            txtLog.Font = new Font("Consolas", 9f);
-            Controls.Add(txtLog);
-
-            lblQq = new LinkLabel();
-            lblQq.AutoSize = true;
-            lblQq.Location = new Point(20, 402);
-            lblQq.Text = "AI交流QQ群：37010871";
-            lblQq.Font = new Font("Microsoft YaHei UI", 9f);
-            lblQq.LinkClicked += delegate
-            {
-                try { Clipboard.SetText("37010871"); Log("已复制 QQ 群号：37010871"); }
-                catch { }
-            };
-            Controls.Add(lblQq);
+            BuildStatusPage();
+            BuildSettingsPage();
+            BuildAboutPage();
+            ShowPage(0);
 
             btnStart.Click += delegate { DoStart(); };
             btnExport.Click += delegate { ExportProviders(); };
@@ -123,20 +142,274 @@ namespace DshLauncher
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 2000;
             timer.Tick += delegate { RefreshStatus(); };
-            Shown += delegate { RefreshStatus(); timer.Start(); };
-            FormClosed += delegate { timer.Stop(); };
+            Shown += delegate
+            {
+                RefreshStatus();
+                timer.Start();
+                if (startHidden) Hide();
+                if (setAutoStartDsh && !IsListening()) DoStart();
+                if (ShowSettingsOnStart) StartPage = 1;
+                if (StartPage > 0) ShowPage(StartPage);
+            };
+            FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                if (!exiting && setMinimizeToTray)
+                {
+                    e.Cancel = true;
+                    Hide();
+                    if (trayIcon != null) trayIcon.ShowBalloonTip(2000, "DeepSeek 启动器", "已最小化到托盘，DSH 继续在后台运行", ToolTipIcon.Info);
+                }
+            };
+            FormClosed += delegate
+            {
+                timer.Stop();
+                if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
+            };
         }
 
-        private Button NewButton(string text, int x)
+        private Button MakeNav(Panel side, string text, int y)
         {
             Button b = new Button();
             b.Text = text;
-            b.Size = new Size(108, 36);
-            b.Location = new Point(x, 90);
-            Controls.Add(b);
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 0;
+            b.TextAlign = ContentAlignment.MiddleLeft;
+            b.Padding = new Padding(10, 0, 0, 0);
+            b.Location = new Point(8, y);
+            b.Size = new Size(134, 36);
+            b.BackColor = Color.FromArgb(240, 241, 244);
+            b.Cursor = Cursors.Hand;
+            b.Click += delegate
+            {
+                if (b == btnNavStatus) ShowPage(0);
+                else if (b == btnNavSettings) ShowPage(1);
+                else ShowPage(2);
+            };
+            side.Controls.Add(b);
             return b;
         }
 
+        private Button MakePageButton(Panel page, string text, int x, int y)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.Size = new Size(124, 32);
+            b.Location = new Point(x, y);
+            page.Controls.Add(b);
+            return b;
+        }
+
+        private void ShowPage(int index)
+        {
+            pageStatus.Visible = index == 0;
+            pageSettings.Visible = index == 1;
+            pageAbout.Visible = index == 2;
+            btnNavStatus.BackColor = index == 0 ? Color.White : Color.FromArgb(240, 241, 244);
+            btnNavSettings.BackColor = index == 1 ? Color.White : Color.FromArgb(240, 241, 244);
+            btnNavAbout.BackColor = index == 2 ? Color.White : Color.FromArgb(240, 241, 244);
+        }
+
+        private void BuildStatusPage()
+        {
+            Label title = new Label();
+            title.Text = "Harness 状态";
+            title.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+            title.AutoSize = true;
+            title.Location = new Point(16, 14);
+            pageStatus.Controls.Add(title);
+
+            picLogo = new PictureBox();
+            picLogo.Location = new Point(16, 52);
+            picLogo.Size = new Size(44, 44);
+            picLogo.SizeMode = PictureBoxSizeMode.Zoom;
+            try
+            {
+                Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("deepseek-logo.png");
+                if (s != null) picLogo.Image = Image.FromStream(s);
+            }
+            catch { }
+            pageStatus.Controls.Add(picLogo);
+
+            lblStatus = new Label();
+            lblStatus.AutoSize = true;
+            lblStatus.Location = new Point(70, 52);
+            lblStatus.Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+            lblStatus.Text = "状态：检测中…";
+            pageStatus.Controls.Add(lblStatus);
+
+            lblUrl = new Label();
+            lblUrl.AutoSize = true;
+            lblUrl.Location = new Point(70, 80);
+            lblUrl.ForeColor = Color.DimGray;
+            lblUrl.Text = "http://127.0.0.1:" + port;
+            pageStatus.Controls.Add(lblUrl);
+
+            btnStart = MakePageButton(pageStatus, "启动", 16, 106);
+            btnRestart = MakePageButton(pageStatus, "重启", 150, 106);
+            btnStop = MakePageButton(pageStatus, "关闭", 284, 106);
+            btnOpen = MakePageButton(pageStatus, "打开界面", 16, 144);
+            btnExport = MakePageButton(pageStatus, "导出配置", 150, 144);
+            btnImport = MakePageButton(pageStatus, "导入配置", 284, 144);
+
+            txtLog = new TextBox();
+            txtLog.Multiline = true;
+            txtLog.ReadOnly = true;
+            txtLog.ScrollBars = ScrollBars.Vertical;
+            txtLog.Location = new Point(16, 188);
+            txtLog.Size = new Size(402, 224);
+            txtLog.Font = new Font("Consolas", 9f);
+            pageStatus.Controls.Add(txtLog);
+        }
+
+        private void BuildSettingsPage()
+        {
+            Label title = new Label();
+            title.Text = "设置";
+            title.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+            title.AutoSize = true;
+            title.Location = new Point(16, 14);
+            pageSettings.Controls.Add(title);
+
+            int y = 56;
+            AddToggle(pageSettings, "开机自启动", "登录 Windows 后自动在后台启动（最小化到托盘）", y, setAutoStart, delegate(bool v) { SettingAutoStart = v; });
+            y += 86;
+            AddToggle(pageSettings, "关闭窗口时最小化到托盘", "关闭主窗口时不退出，继续在托盘看护 DSH", y, setMinimizeToTray, delegate(bool v) { SettingMinimizeToTray = v; });
+            y += 86;
+            AddToggle(pageSettings, "启动时自动启动 DSH", "启动器运行后自动启动 DSH Web 服务", y, setAutoStartDsh, delegate(bool v) { SettingAutoStartDsh = v; });
+            y += 86;
+            AddToggle(pageSettings, "DSH 掉线自动重启", "检测到 DSH 停止时自动重新启动（手动关闭不触发）", y, setWatchdog, delegate(bool v) { SettingWatchdog = v; });
+        }
+
+        private void AddToggle(Panel page, string titleText, string desc, int y, bool initial, Action<bool> changed)
+        {
+            Panel card = new Panel();
+            card.Location = new Point(16, y);
+            card.Size = new Size(402, 74);
+            card.BackColor = Color.White;
+            card.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                pe.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (Pen p = new Pen(Color.FromArgb(225, 226, 230)))
+                using (System.Drawing.Drawing2D.GraphicsPath gp = Ui.RoundedRect(new Rectangle(0, 0, card.Width - 1, card.Height - 1), 10))
+                    pe.Graphics.DrawPath(p, gp);
+            };
+            page.Controls.Add(card);
+
+            Label lt = new Label();
+            lt.Text = titleText;
+            lt.AutoSize = true;
+            lt.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
+            lt.Location = new Point(16, 12);
+            card.Controls.Add(lt);
+
+            Label ld = new Label();
+            ld.Text = desc;
+            ld.AutoSize = true;
+            ld.Font = new Font("Microsoft YaHei UI", 8.5f);
+            ld.ForeColor = Color.Gray;
+            ld.Location = new Point(16, 40);
+            card.Controls.Add(ld);
+
+            ToggleSwitch ts = new ToggleSwitch();
+            ts.Location = new Point(card.Width - ts.Width - 16, 24);
+            ts.Checked = initial;
+            ts.CheckedChanged += delegate { changed(ts.Checked); };
+            card.Controls.Add(ts);
+        }
+
+        private void BuildAboutPage()
+        {
+            Label title = new Label();
+            title.Text = "关于";
+            title.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+            title.AutoSize = true;
+            title.Location = new Point(16, 14);
+            pageAbout.Controls.Add(title);
+
+            Panel card = new Panel();
+            card.Location = new Point(16, 56);
+            card.Size = new Size(402, 250);
+            card.BackColor = Color.White;
+            card.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                pe.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (Pen p = new Pen(Color.FromArgb(225, 226, 230)))
+                using (System.Drawing.Drawing2D.GraphicsPath gp = Ui.RoundedRect(new Rectangle(0, 0, card.Width - 1, card.Height - 1), 10))
+                    pe.Graphics.DrawPath(p, gp);
+            };
+            pageAbout.Controls.Add(card);
+
+            Label name = new Label();
+            name.Text = "DeepSeek 启动器";
+            name.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+            name.AutoSize = true;
+            name.Location = new Point(18, 18);
+            card.Controls.Add(name);
+
+            Label ver = new Label();
+            ver.Text = "版本 1.0.0";
+            ver.ForeColor = Color.Gray;
+            ver.AutoSize = true;
+            ver.Location = new Point(18, 52);
+            card.Controls.Add(ver);
+
+            Label desc = new Label();
+            desc.Text = "便携版单文件启动工具：一键启动 / 重启 / 关闭 DSH Web，支持模型供应商配置导出导入、托盘常驻、开机自启与掉线看护。";
+            desc.Size = new Size(326, 60);
+            desc.Location = new Point(18, 82);
+            card.Controls.Add(desc);
+
+            Label qqTitle = new Label();
+            qqTitle.Text = "交流群";
+            qqTitle.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+            qqTitle.AutoSize = true;
+            qqTitle.Location = new Point(18, 150);
+            card.Controls.Add(qqTitle);
+
+            lblQq = new LinkLabel();
+            lblQq.Text = "AI交流QQ群：37010871";
+            lblQq.AutoSize = true;
+            lblQq.Location = new Point(18, 174);
+            lblQq.LinkClicked += delegate
+            {
+                try { Clipboard.SetText("37010871"); Log("已复制 QQ 群号：37010871"); }
+                catch { }
+            };
+            card.Controls.Add(lblQq);
+
+            Label ghTitle = new Label();
+            ghTitle.Text = "GitHub";
+            ghTitle.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+            ghTitle.AutoSize = true;
+            ghTitle.Location = new Point(18, 202);
+            card.Controls.Add(ghTitle);
+
+            PictureBox ghIcon = new PictureBox();
+            ghIcon.Location = new Point(18, 226);
+            ghIcon.Size = new Size(18, 18);
+            ghIcon.SizeMode = PictureBoxSizeMode.Zoom;
+            try
+            {
+                Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("github.png");
+                if (s != null) ghIcon.Image = Image.FromStream(s);
+            }
+            catch { }
+            ghIcon.Cursor = Cursors.Hand;
+            ghIcon.Click += delegate { OpenGitHub(); };
+            card.Controls.Add(ghIcon);
+
+            LinkLabel gh = new LinkLabel();
+            gh.Text = "github.com/mobaiit/deepseek-launcher";
+            gh.AutoSize = true;
+            gh.Location = new Point(42, 226);
+            gh.LinkClicked += delegate { OpenGitHub(); };
+            card.Controls.Add(gh);
+        }
+
+        private void OpenGitHub()
+        {
+            try { Process.Start("https://github.com/mobaiit/deepseek-launcher"); } catch { }
+        }
         private void AppendLog(string s)
         {
             if (txtLog == null) return;
@@ -407,7 +680,7 @@ namespace DshLauncher
 
         private void DoStart()
         {
-            if (IsListening()) { Log("已在运行"); RefreshStatus(); return; }
+            if (IsListening()) { desiredRunning = true; Log("已在运行"); RefreshStatus(); return; }
             LaunchSpec spec = BuildLaunch();
             if (spec == null)
             {
@@ -439,6 +712,9 @@ namespace DshLauncher
             }
             if (ok)
             {
+                desiredRunning = true;
+                watchdogFails = 0;
+                watchdogNext = DateTime.MinValue;
                 Log("已启动（PID " + cachedPid + "）");
                 Log("地址：" + currentUrl);
             }
@@ -776,6 +1052,150 @@ namespace DshLauncher
                 ShowError("导入失败：" + ex.Message);
             }
         }
+        private const string RunKeyPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        private const string RunValueName = "DeepSeekLauncher";
+
+        private void LoadSettings()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey("Software\\DeepSeekLauncher"))
+                {
+                    if (k != null)
+                    {
+                        setMinimizeToTray = Convert.ToInt32(k.GetValue("MinimizeToTray", 1)) == 1;
+                        setAutoStartDsh = Convert.ToInt32(k.GetValue("AutoStartDsh", 1)) == 1;
+                        setWatchdog = Convert.ToInt32(k.GetValue("Watchdog", 1)) == 1;
+                    }
+                }
+            }
+            catch { }
+            setAutoStart = IsAutoStartRegistered();
+        }
+
+        private void SaveSettings()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey("Software\\DeepSeekLauncher"))
+                {
+                    k.SetValue("MinimizeToTray", setMinimizeToTray ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("AutoStartDsh", setAutoStartDsh ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("Watchdog", setWatchdog ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("AutoStart", setAutoStart ? 1 : 0, RegistryValueKind.DWord);
+                }
+            }
+            catch { }
+        }
+
+        private bool IsAutoStartRegistered()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKeyPath))
+                {
+                    if (k == null) return false;
+                    return k.GetValue(RunValueName) != null;
+                }
+            }
+            catch { return false; }
+        }
+
+        public bool SettingAutoStart
+        {
+            get { return setAutoStart; }
+            set { SetAutoStart(value); }
+        }
+
+        public bool SettingMinimizeToTray
+        {
+            get { return setMinimizeToTray; }
+            set { setMinimizeToTray = value; SaveSettings(); }
+        }
+
+        public bool SettingAutoStartDsh
+        {
+            get { return setAutoStartDsh; }
+            set { setAutoStartDsh = value; SaveSettings(); }
+        }
+
+        public bool SettingWatchdog
+        {
+            get { return setWatchdog; }
+            set { setWatchdog = value; SaveSettings(); }
+        }
+
+        private void SetAutoStart(bool on)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                {
+                    if (on)
+                    {
+                        string target = Application.ExecutablePath;
+                        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher", "DeepSeekLauncher.exe");
+                        if (!string.Equals(target, installed, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(installed));
+                            File.Copy(target, installed, true);
+                            target = installed;
+                        }
+                        k.SetValue(RunValueName, "\"" + target + "\" --tray", RegistryValueKind.String);
+                    }
+                    else
+                    {
+                        if (k.GetValue(RunValueName) != null) k.DeleteValue(RunValueName, false);
+                    }
+                }
+                setAutoStart = on;
+                SaveSettings();
+                Log(on ? "已开启开机自启动" : "已关闭开机自启动");
+            }
+            catch (Exception ex)
+            {
+                Log("设置开机自启动失败：" + ex.Message);
+                ShowError("设置开机自启动失败：" + ex.Message);
+            }
+        }
+
+        private void InitTray()
+        {
+            trayMenu = new ContextMenuStrip();
+            trayMenu.Items.Add("显示主界面", null, delegate { ShowMainWindow(); });
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("启动 DSH", null, delegate { DoStart(); });
+            trayMenu.Items.Add("重启 DSH", null, delegate { DoStop(); DoStart(); });
+            trayMenu.Items.Add("关闭 DSH", null, delegate { DoStop(); });
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("退出", null, delegate { ExitApp(); });
+            trayIcon = new NotifyIcon();
+            trayIcon.Icon = this.Icon != null ? this.Icon : SystemIcons.Application;
+            trayIcon.Text = "DeepSeek 启动器";
+            trayIcon.ContextMenuStrip = trayMenu;
+            trayIcon.Visible = true;
+            trayIcon.DoubleClick += delegate { ShowMainWindow(); };
+        }
+
+        private void ShowMainWindow()
+        {
+            Show();
+            WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+        }
+
+        private void ExitApp()
+        {
+            exiting = true;
+            if (trayIcon != null) { trayIcon.Visible = false; }
+            Close();
+        }
+
+        private void ShowSettings()
+        {
+            ShowPage(1);
+        }
         private void ShowError(string msg)
         {
             try
@@ -841,6 +1261,7 @@ namespace DshLauncher
             if (pid == 0)
             {
                 cachedPid = 0;
+                desiredRunning = false;
                 Log("未在运行");
                 RefreshStatus();
                 return;
@@ -866,6 +1287,9 @@ namespace DshLauncher
             else
             {
                 cachedPid = 0;
+                desiredRunning = false;
+                watchdogFails = 0;
+                watchdogNext = DateTime.MinValue;
                 Log("已关闭");
             }
             busy = false;
@@ -889,6 +1313,8 @@ namespace DshLauncher
             bool up = IsListening();
             if (up)
             {
+                watchdogFails = 0;
+                watchdogNext = DateTime.MinValue;
                 if (cachedPid == 0) cachedPid = FindPid();
                 string txt = "状态：运行中" + (cachedPid != 0 ? "   PID " + cachedPid : "");
                 if (lblStatus.Text != txt)
@@ -915,6 +1341,21 @@ namespace DshLauncher
                     btnStop.Enabled = false;
                     btnOpen.Enabled = false;
                 }
+                if (setWatchdog && desiredRunning && !busy && DateTime.Now >= watchdogNext)
+                {
+                    watchdogFails++;
+                    if (watchdogFails <= 5)
+                    {
+                        Log("检测到 DSH 已停止，自动重启（第 " + watchdogFails + " 次）…");
+                        watchdogNext = DateTime.Now.AddSeconds(Math.Min(60, 5 * watchdogFails));
+                        DoStart();
+                    }
+                    else
+                    {
+                        desiredRunning = false;
+                        Log("DSH 自动重启次数过多，已停止看护");
+                    }
+                }
             }
         }
 
@@ -927,6 +1368,72 @@ namespace DshLauncher
         }
     }
 
+    internal static class Ui
+    {
+        public static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle r, int radius)
+        {
+            System.Drawing.Drawing2D.GraphicsPath p = new System.Drawing.Drawing2D.GraphicsPath();
+            int d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    public class ToggleSwitch : Control
+    {
+        private bool isOn = false;
+        public event EventHandler CheckedChanged;
+
+        public ToggleSwitch()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            Size = new Size(46, 24);
+            Cursor = Cursors.Hand;
+            BackColor = Color.Transparent;
+        }
+
+        public bool Checked
+        {
+            get { return isOn; }
+            set { if (isOn != value) { isOn = value; Invalidate(); } }
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            base.OnClick(e);
+            isOn = !isOn;
+            Invalidate();
+            if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (System.Drawing.Drawing2D.GraphicsPath path = Ui.RoundedRect(r, Height / 2))
+            using (SolidBrush b = new SolidBrush(isOn ? Color.FromArgb(0, 120, 212) : Color.FromArgb(205, 205, 205)))
+                g.FillPath(b, path);
+            int d = Height - 6;
+            int x = isOn ? Width - d - 3 : 3;
+            using (SolidBrush b = new SolidBrush(Color.White))
+                g.FillEllipse(b, x, 3, d, d);
+        }
+    }
+
+    internal static class Native
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+    }
     static class Program
     {
         [STAThread]
@@ -934,12 +1441,18 @@ namespace DshLauncher
         {
             int port = 3080;
             bool selftest = false;
+            bool tray = false;
+            bool openSettings = false;
+            int startPage = 0;
             string outFile = null;
             string cliExport = null;
             string cliImport = null;
             foreach (string a in args)
             {
                 if (a == "--selftest") selftest = true;
+                else if (a == "--tray") tray = true;
+                else if (a == "--settings") openSettings = true;
+                else if (a.StartsWith("--page=")) { int pg; if (int.TryParse(a.Substring(7), out pg) && pg >= 0 && pg <= 2) startPage = pg; }
                 else if (a.StartsWith("--out=")) outFile = a.Substring(6);
                 else if (a.StartsWith("--export=")) cliExport = a.Substring(9);
                 else if (a.StartsWith("--import=")) cliImport = a.Substring(9);
@@ -953,7 +1466,9 @@ namespace DshLauncher
             {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                MainForm form = new MainForm(port);
+                MainForm form = new MainForm(port, tray);
+                form.ShowSettingsOnStart = openSettings;
+                form.StartPage = startPage;
                 if (selftest)
                 {
                     form.SelfTest(outFile != null ? outFile : Path.Combine(Path.GetTempPath(), "dsh-launcher-selftest.txt"));
@@ -973,7 +1488,17 @@ namespace DshLauncher
                     File.WriteAllText(outFile != null ? outFile : Path.Combine(Path.GetTempPath(), "dsh-launcher-cli.txt"), res, new UTF8Encoding(false));
                     return;
                 }
-                Application.Run(form);
+                bool createdNew;
+                using (Mutex mtx = new Mutex(true, "DeepSeekLauncher_SingleInstance", out createdNew))
+                {
+                    if (!createdNew)
+                    {
+                        IntPtr hwnd = Native.FindWindow(null, "DeepSeek 启动器");
+                        if (hwnd != IntPtr.Zero) { Native.ShowWindow(hwnd, 5); Native.SetForegroundWindow(hwnd); }
+                        return;
+                    }
+                    Application.Run(form);
+                }
             }
             catch (Exception ex)
             {
