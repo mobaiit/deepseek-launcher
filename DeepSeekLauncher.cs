@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using System.Web.Script.Serialization;
 
 namespace DshLauncher
 {
@@ -25,7 +26,7 @@ namespace DshLauncher
         private Label lblStatus;
         private Label lblUrl;
         private TextBox txtLog;
-        private Button btnStart, btnRestart, btnStop, btnOpen;
+        private Button btnStart, btnRestart, btnStop, btnOpen, btnExport, btnImport;
         private PictureBox picLogo;
         private System.Windows.Forms.Timer timer;
         private string currentUrl;
@@ -44,7 +45,7 @@ namespace DshLauncher
         private void BuildUi()
         {
             Text = "DeepSeek 启动器";
-            Size = new Size(520, 430);
+            Size = new Size(520, 470);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -80,17 +81,23 @@ namespace DshLauncher
             btnRestart = NewButton("重启", 138);
             btnStop = NewButton("关闭", 256);
             btnOpen = NewButton("打开界面", 374);
+            btnExport = NewButton("导出配置", 20);
+            btnExport.Location = new Point(20, 132);
+            btnImport = NewButton("导入配置", 138);
+            btnImport.Location = new Point(138, 132);
 
             txtLog = new TextBox();
             txtLog.Multiline = true;
             txtLog.ReadOnly = true;
             txtLog.ScrollBars = ScrollBars.Vertical;
-            txtLog.Location = new Point(20, 140);
-            txtLog.Size = new Size(462, 230);
+            txtLog.Location = new Point(20, 182);
+            txtLog.Size = new Size(462, 210);
             txtLog.Font = new Font("Consolas", 9f);
             Controls.Add(txtLog);
 
             btnStart.Click += delegate { DoStart(); };
+            btnExport.Click += delegate { ExportProviders(); };
+            btnImport.Click += delegate { ImportProviders(); };
             btnRestart.Click += delegate { DoStop(); DoStart(); };
             btnStop.Click += delegate { DoStop(); };
             btnOpen.Click += delegate
@@ -488,6 +495,274 @@ namespace DshLauncher
             Dbg("pid=" + cachedPid + " url=" + currentUrl);
             return true;
         }
+        private string DshHomeDir()
+        {
+            string h = Environment.GetEnvironmentVariable("DSH_HOME");
+            if (!string.IsNullOrEmpty(h)) return h;
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dsh");
+        }
+
+        private string ProfilePatchPath()
+        {
+            return Path.Combine(DshHomeDir(), "profiles", "web", "cordis.patch.yml");
+        }
+
+        private string CredentialsPath()
+        {
+            return Path.Combine(DshHomeDir(), ".credentials.yaml");
+        }
+
+        private List<string> SplitPatchEntries(string text)
+        {
+            List<string> entries = new List<string>();
+            string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            StringBuilder cur = null;
+            foreach (string line in lines)
+            {
+                if (line.StartsWith("- "))
+                {
+                    if (cur != null) entries.Add(cur.ToString().TrimEnd('\n'));
+                    cur = new StringBuilder();
+                }
+                if (cur != null) { cur.Append(line); cur.Append('\n'); }
+            }
+            if (cur != null) entries.Add(cur.ToString().TrimEnd('\n'));
+            return entries;
+        }
+
+        private string EntryId(string entry)
+        {
+            string[] lines = entry.Split('\n');
+            foreach (string l in lines)
+            {
+                if (l.StartsWith("- id:")) return l.Substring(5).Trim();
+            }
+            return "";
+        }
+
+        private bool IsProviderEntry(string entry)
+        {
+            return EntryId(entry).StartsWith("llm");
+        }
+
+        private List<string> FindApiKeyEnvs(List<string> entries)
+        {
+            List<string> keys = new List<string>();
+            foreach (string e in entries)
+            {
+                foreach (Match m in Regex.Matches(e, @"apiKeyEnv\s*:\s*([A-Za-z0-9_\-\.]+)"))
+                {
+                    string k = m.Groups[1].Value;
+                    if (!keys.Contains(k)) keys.Add(k);
+                }
+            }
+            return keys;
+        }
+
+        private Dictionary<string, string> ReadCredentialRefs()
+        {
+            Dictionary<string, string> d = new Dictionary<string, string>();
+            string path = CredentialsPath();
+            if (!File.Exists(path)) return d;
+            string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+            bool inRefs = false;
+            foreach (string raw in lines)
+            {
+                string line = raw.TrimEnd();
+                if (line == "refs:") { inRefs = true; continue; }
+                if (inRefs)
+                {
+                    if (line.Length > 0 && !char.IsWhiteSpace(line[0])) { inRefs = false; continue; }
+                    int i = line.IndexOf(':');
+                    if (i > 0)
+                    {
+                        string k = line.Substring(0, i).Trim();
+                        string v = line.Substring(i + 1).Trim();
+                        if (v.Length >= 2 && ((v.StartsWith("\"") && v.EndsWith("\"")) || (v.StartsWith("'") && v.EndsWith("'"))))
+                            v = v.Substring(1, v.Length - 2);
+                        if (k.Length > 0 && v.Length > 0) d[k] = v;
+                    }
+                }
+            }
+            return d;
+        }
+
+        private void MergeCredentialRefs(Dictionary<string, string> refs)
+        {
+            string path = CredentialsPath();
+            List<string> lines = new List<string>();
+            if (File.Exists(path)) lines.AddRange(File.ReadAllLines(path, Encoding.UTF8));
+            int refsIdx = -1;
+            for (int i = 0; i < lines.Count; i++) { if (lines[i].TrimEnd() == "refs:") { refsIdx = i; break; } }
+            if (refsIdx < 0) { lines.Add("refs:"); refsIdx = lines.Count - 1; }
+            int end = refsIdx + 1;
+            while (end < lines.Count && (lines[end].Length == 0 || char.IsWhiteSpace(lines[end][0]))) end++;
+            foreach (KeyValuePair<string, string> kv in refs)
+            {
+                int idx = -1;
+                for (int i = refsIdx + 1; i < end; i++)
+                {
+                    string s = lines[i].TrimStart();
+                    if (s.StartsWith(kv.Key + ":")) { idx = i; break; }
+                }
+                string newLine = "  " + kv.Key + ": " + kv.Value;
+                if (idx >= 0) lines[idx] = newLine;
+                else { lines.Insert(end, newLine); end++; }
+            }
+            File.WriteAllLines(path, lines.ToArray(), new UTF8Encoding(false));
+        }
+
+        public string ExportProvidersTo(string path, bool includeCreds)
+        {
+            string patchPath = ProfilePatchPath();
+            if (!File.Exists(patchPath)) throw new Exception("未找到 DSH 配置文件：" + patchPath);
+            string text = File.ReadAllText(patchPath, Encoding.UTF8);
+            List<string> all = SplitPatchEntries(text);
+            List<string> providers = new List<string>();
+            foreach (string e in all) if (IsProviderEntry(e)) providers.Add(e);
+            if (providers.Count == 0) throw new Exception("当前配置里没有模型供应商（llm-*）条目。");
+            List<string> keyNames = FindApiKeyEnvs(providers);
+            Dictionary<string, string> refs = ReadCredentialRefs();
+            Dictionary<string, string> exportCreds = new Dictionary<string, string>();
+            foreach (string k in keyNames) if (refs.ContainsKey(k)) exportCreds[k] = refs[k];
+
+            Dictionary<string, object> obj = new Dictionary<string, object>();
+            obj["tool"] = "DeepSeekLauncher";
+            obj["type"] = "providers";
+            obj["version"] = 1;
+            obj["exportedAt"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss");
+            List<Dictionary<string, string>> list = new List<Dictionary<string, string>>();
+            foreach (string e in providers)
+            {
+                Dictionary<string, string> d = new Dictionary<string, string>();
+                d["id"] = EntryId(e);
+                d["yaml"] = e;
+                list.Add(d);
+            }
+            obj["entries"] = list;
+            if (includeCreds && exportCreds.Count > 0) obj["credentials"] = exportCreds;
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            File.WriteAllText(path, ser.Serialize(obj), new UTF8Encoding(false));
+            return "已导出 " + providers.Count + " 个供应商条目" + (includeCreds && exportCreds.Count > 0 ? "、" + exportCreds.Count + " 个密钥" : "（不含密钥）");
+        }
+
+        public string ImportProvidersFrom(string path)
+        {
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            object raw = ser.DeserializeObject(json);
+            Dictionary<string, object> obj = raw as Dictionary<string, object>;
+            if (obj == null || !obj.ContainsKey("type") || (obj["type"] as string) != "providers")
+                throw new Exception("不是有效的供应商配置文件。");
+            List<string> entries = new List<string>();
+            object entriesObj = obj.ContainsKey("entries") ? obj["entries"] : null;
+            object[] arr = entriesObj as object[];
+            if (arr != null)
+            {
+                foreach (object item in arr)
+                {
+                    Dictionary<string, object> e = item as Dictionary<string, object>;
+                    if (e != null && e.ContainsKey("yaml")) entries.Add(Convert.ToString(e["yaml"]));
+                }
+            }
+            if (entries.Count == 0) throw new Exception("文件里没有可导入的供应商条目。");
+            Dictionary<string, string> creds = new Dictionary<string, string>();
+            object credsObj = obj.ContainsKey("credentials") ? obj["credentials"] : null;
+            Dictionary<string, object> credsDict = credsObj as Dictionary<string, object>;
+            if (credsDict != null)
+            {
+                foreach (KeyValuePair<string, object> kv in credsDict) creds[kv.Key] = Convert.ToString(kv.Value);
+            }
+
+            string patchPath = ProfilePatchPath();
+            string patchDir = Path.GetDirectoryName(patchPath);
+            if (!Directory.Exists(patchDir)) Directory.CreateDirectory(patchDir);
+            string ts = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string patchText = File.Exists(patchPath) ? File.ReadAllText(patchPath, Encoding.UTF8) : "";
+            if (File.Exists(patchPath)) File.Copy(patchPath, patchPath + ".bak-" + ts, true);
+            if (File.Exists(CredentialsPath())) File.Copy(CredentialsPath(), CredentialsPath() + ".bak-" + ts, true);
+
+            List<string> existing = SplitPatchEntries(patchText);
+            foreach (string e in entries)
+            {
+                string id = EntryId(e);
+                bool replaced = false;
+                for (int i = 0; i < existing.Count; i++)
+                {
+                    if (EntryId(existing[i]) == id) { existing[i] = e; replaced = true; break; }
+                }
+                if (!replaced) existing.Add(e);
+            }
+            string header = "";
+            int firstEntry = -1;
+            string[] rawLines = patchText.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            for (int i = 0; i < rawLines.Length; i++) if (rawLines[i].StartsWith("- ")) { firstEntry = i; break; }
+            if (firstEntry > 0) header = string.Join("\n", rawLines, 0, firstEntry).TrimEnd();
+            StringBuilder sb = new StringBuilder();
+            if (header.Length > 0) sb.Append(header).Append("\n");
+            foreach (string e in existing) sb.Append(e).Append("\n");
+            File.WriteAllText(patchPath, sb.ToString(), new UTF8Encoding(false));
+            if (creds.Count > 0) MergeCredentialRefs(creds);
+            return "已导入 " + entries.Count + " 个供应商条目、" + creds.Count + " 个密钥（原配置已备份为 .bak-" + ts + "）";
+        }
+
+        private void ExportProviders()
+        {
+            try
+            {
+                string patchPath = ProfilePatchPath();
+                if (!File.Exists(patchPath)) { Log("未找到配置文件：" + patchPath); ShowError("未找到 DSH 配置文件：\n" + patchPath); return; }
+                string text = File.ReadAllText(patchPath, Encoding.UTF8);
+                List<string> providers = new List<string>();
+                foreach (string e in SplitPatchEntries(text)) if (IsProviderEntry(e)) providers.Add(e);
+                if (providers.Count == 0) { Log("没有可导出的模型供应商配置"); ShowError("当前配置里没有模型供应商（llm-*）条目。"); return; }
+                List<string> keyNames = FindApiKeyEnvs(providers);
+                Dictionary<string, string> refs = ReadCredentialRefs();
+                int keyCount = 0;
+                foreach (string k in keyNames) if (refs.ContainsKey(k)) keyCount++;
+
+                SaveFileDialog sfd = new SaveFileDialog();
+                sfd.Filter = "JSON 文件|*.json";
+                sfd.FileName = "deepseek-providers-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".json";
+                if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
+                bool includeCreds = false;
+                if (keyCount > 0)
+                {
+                    DialogResult dr = MessageBox.Show(this,
+                        "导出的文件可包含 API 密钥（明文保存）。\n\n是：包含密钥（" + keyCount + " 个）\n否：只导出供应商/模型配置\n取消：中止导出",
+                        "DeepSeek 启动器", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                    if (dr == DialogResult.Cancel) return;
+                    includeCreds = (dr == DialogResult.Yes);
+                }
+                string msg = ExportProvidersTo(sfd.FileName, includeCreds);
+                Log(msg + "：" + sfd.FileName);
+                MessageBox.Show(this, "导出成功：\n" + sfd.FileName + "\n\n" + msg, "DeepSeek 启动器", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                Log("导出失败：" + ex.Message);
+                ShowError("导出失败：" + ex.Message);
+            }
+        }
+
+        private void ImportProviders()
+        {
+            try
+            {
+                OpenFileDialog ofd = new OpenFileDialog();
+                ofd.Filter = "JSON 文件|*.json|所有文件|*.*";
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                string msg = ImportProvidersFrom(ofd.FileName);
+                Log(msg);
+                MessageBox.Show(this, "导入成功。\n\n" + msg + "\n\n建议点“重启”使配置生效。", "DeepSeek 启动器", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                Log("导入失败：" + ex.Message);
+                ShowError("导入失败：" + ex.Message);
+            }
+        }
         private void ShowError(string msg)
         {
             try
@@ -647,10 +922,14 @@ namespace DshLauncher
             int port = 3080;
             bool selftest = false;
             string outFile = null;
+            string cliExport = null;
+            string cliImport = null;
             foreach (string a in args)
             {
                 if (a == "--selftest") selftest = true;
                 else if (a.StartsWith("--out=")) outFile = a.Substring(6);
+                else if (a.StartsWith("--export=")) cliExport = a.Substring(9);
+                else if (a.StartsWith("--import=")) cliImport = a.Substring(9);
                 else
                 {
                     int p;
@@ -665,6 +944,20 @@ namespace DshLauncher
                 if (selftest)
                 {
                     form.SelfTest(outFile != null ? outFile : Path.Combine(Path.GetTempPath(), "dsh-launcher-selftest.txt"));
+                    return;
+                }
+                if (cliExport != null || cliImport != null)
+                {
+                    string res;
+                    try
+                    {
+                        res = cliExport != null ? form.ExportProvidersTo(cliExport, true) : form.ImportProvidersFrom(cliImport);
+                    }
+                    catch (Exception ex)
+                    {
+                        res = "ERROR: " + ex.Message;
+                    }
+                    File.WriteAllText(outFile != null ? outFile : Path.Combine(Path.GetTempPath(), "dsh-launcher-cli.txt"), res, new UTF8Encoding(false));
                     return;
                 }
                 Application.Run(form);

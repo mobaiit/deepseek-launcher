@@ -9,6 +9,7 @@
 - 一键启动 / 重启 / 关闭 DSH Web，实时显示运行状态与 PID
 - 启动就绪后自动抓取带 token 的登录地址，点击"打开界面"即可进入
 - 内嵌 DeepSeek 鲸鱼图标与 logo，无黑框、无外部脚本依赖
+- 一键导出 / 导入模型供应商配置（`cordis.patch.yml` 中的 `llm-*` 条目，可选是否包含 API 密钥）
 - 仅依赖 Windows 自带的 .NET Framework 4.x（Win10/11 内置）
 
 ## 使用
@@ -21,6 +22,12 @@
 
 
 > 如果 DSH 进程是以管理员权限运行的，点「关闭/重启」时会弹出 UAC 提示请求管理员权限，允许即可。
+## 导出 / 导入模型供应商配置
+
+- **导出配置**：把 `%USERPROFILE%\.dsh\profiles\web\cordis.patch.yml` 中的模型供应商条目（`llm-*`，如 `llm-pi-ai` 的 providers/models）导出为 JSON；可勾选是否把对应的 API 密钥（`.credentials.yaml` 的 `refs`）以明文一并写入。
+- **导入配置**：选择之前导出的 JSON，按 `id` 合并进 `cordis.patch.yml`（同 id 替换、新 id 追加），并合并密钥；写入前自动备份为 `.bak-时间戳`。导入后点“重启”使其生效。
+- 命令行同样可用：`DeepSeekLauncher.exe --export=providers.json`、`DeepSeekLauncher.exe --import=providers.json`。
+
 ## 查找顺序
 
 1. 环境变量 `DSH_NODE_EXECUTABLE` / `DSH_INSTALL_DIR`
