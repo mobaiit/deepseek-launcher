@@ -210,7 +210,7 @@ namespace DshLauncher
         {
             try
             {
-                string baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekWeb");
+                string baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher");
                 if (!Directory.Exists(baseDir)) return null;
                 foreach (string d in Directory.GetDirectories(baseDir, "node-v*"))
                 {
@@ -237,7 +237,7 @@ namespace DshLauncher
                 PrependPath(Path.GetDirectoryName(exe));
                 return true;
             }
-            if (MessageBox.Show("未检测到 Node.js。\n\n是否自动下载安装 Node.js 便携版（约 30 MB，解压到 %LOCALAPPDATA%\\DeepSeekWeb）？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show("未检测到 Node.js。\n\n是否自动下载安装 Node.js 便携版（约 30 MB，解压到 %LOCALAPPDATA%\\DeepSeekLauncher）？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return false;
             try
             {
@@ -252,7 +252,7 @@ namespace DshLauncher
                 if (!m.Success) { Log("无法获取 Node.js 版本列表"); return false; }
                 string ver = m.Groups[1].Value;
                 string url = "https://nodejs.org/dist/" + ver + "/node-" + ver + "-win-x64.zip";
-                string baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekWeb");
+                string baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher");
                 Directory.CreateDirectory(baseDir);
                 string zip = Path.Combine(baseDir, "node-" + ver + "-win-x64.zip");
                 Log("下载 Node.js " + ver + " …");

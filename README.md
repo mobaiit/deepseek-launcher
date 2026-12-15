@@ -1,6 +1,6 @@
 # DeepSeek 启动器
 
-一个约 140 KB 的 Windows 单文件启动器，用来一键 **启动 / 重启 / 关闭** DeepSeek Web（DSH）。
+一个约 140 KB 的 Windows 单文件启动器，用来一键 **启动 / 重启 / 关闭** DSH（DeepSeek Harness）Web 服务。
 
 ![screenshot](screenshot.png)
 
@@ -16,7 +16,7 @@
 1. 下载 `DeepSeekLauncher.exe`，双击运行。
 2. 点"启动"：
    - 本机已安装 DSH（`dsh` 在 PATH 中，或设置了 `DSH_INSTALL_DIR`）→ 直接启动；
-   - 未检测到 Node.js / DSH → 弹窗询问，确认后自动下载 Node.js 便携版（约 30 MB，解压到 `%LOCALAPPDATA%\DeepSeekWeb`，免管理员权限），随后执行 `npx -y @deepseek-ai/dsh web` 拉取并启动 DSH。
+   - 未检测到 Node.js / DSH → 弹窗询问，确认后自动下载 Node.js 便携版（约 30 MB，解压到 `%LOCALAPPDATA%\DeepSeekLauncher`，免管理员权限），随后执行 `npx -y @deepseek-ai/dsh web` 拉取并启动 DSH。
 3. 首次使用需联网下载 Node / DSH；之后有缓存，无需重复下载。
 
 ## 查找顺序
