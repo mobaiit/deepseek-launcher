@@ -84,28 +84,9 @@ namespace DshLauncher
             side.BackColor = Color.FromArgb(240, 241, 244);
             Controls.Add(side);
 
-            PictureBox sideLogo = new PictureBox();
-            sideLogo.Location = new Point(14, 14);
-            sideLogo.Size = new Size(28, 28);
-            sideLogo.SizeMode = PictureBoxSizeMode.Zoom;
-            try
-            {
-                Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("deepseek-logo.png");
-                if (s != null) sideLogo.Image = Image.FromStream(s);
-            }
-            catch { }
-            side.Controls.Add(sideLogo);
-
-            Label sideTitle = new Label();
-            sideTitle.Text = "DeepSeek 启动器";
-            sideTitle.Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
-            sideTitle.AutoSize = true;
-            sideTitle.Location = new Point(16, 46);
-            side.Controls.Add(sideTitle);
-
-            btnNavStatus = MakeNav(side, "Harness 状态", 82);
-            btnNavSettings = MakeNav(side, "设置", 126);
-            btnNavAbout = MakeNav(side, "关于", 170);
+            btnNavStatus = MakeNav(side, "Harness 状态", 20);
+            btnNavSettings = MakeNav(side, "设置", 64);
+            btnNavAbout = MakeNav(side, "关于", 108);
 
             pageStatus = new Panel();
             pageStatus.Dock = DockStyle.Fill;
