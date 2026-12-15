@@ -32,6 +32,7 @@ namespace DshLauncher
         private int cachedPid = 0;
         private Process serverProc;
         private volatile string capturedUrl = null;
+        private bool busy = false;
 
         public MainForm(int p)
         {
@@ -95,6 +96,7 @@ namespace DshLauncher
             btnOpen.Click += delegate
             {
                 if (!IsListening()) { Log("未在运行，先点启动"); return; }
+                Log("正在打开界面…");
                 try { Process.Start(currentUrl); } catch (Exception ex) { Log("打开失败：" + ex.Message); }
             };
 
@@ -402,9 +404,37 @@ namespace DshLauncher
                     return;
                 }
             }
-            capturedUrl = null;
-            Dbg("DoStart port=" + port + " file=" + spec.FileName + " args=" + spec.Arguments);
+            SetBusy("状态：启动中…");
             Log("启动中…");
+            bool ok = false;
+            for (int attempt = 1; attempt <= 3 && !ok; attempt++)
+            {
+                if (attempt > 1)
+                {
+                    Log("启动失败，2 秒后重试（第 " + attempt + " 次）…");
+                    try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch { }
+                    Thread.Sleep(2000);
+                }
+                ok = TryStartOnce(spec);
+            }
+            if (ok)
+            {
+                Log("已启动（PID " + cachedPid + "）");
+                Log("地址：" + currentUrl);
+            }
+            else
+            {
+                Log("启动失败（端口未监听），请查看上面的日志");
+                ShowError("启动失败：端口未监听，请查看日志。");
+            }
+            busy = false;
+            RefreshStatus();
+        }
+
+        private bool TryStartOnce(LaunchSpec spec)
+        {
+            capturedUrl = null;
+            Dbg("TryStart port=" + port + " file=" + spec.FileName + " args=" + spec.Arguments);
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = spec.FileName;
             psi.Arguments = spec.Arguments;
@@ -429,9 +459,8 @@ namespace DshLauncher
             catch (Exception ex)
             {
                 Log("启动失败：" + ex.Message);
-                return;
+                return false;
             }
-
             Stopwatch sw = Stopwatch.StartNew();
             while (sw.Elapsed.TotalSeconds < 240)
             {
@@ -445,10 +474,8 @@ namespace DshLauncher
             Dbg("wait done listening=" + IsListening() + " exited=" + exitedNow + " url=" + capturedUrl);
             if (!IsListening())
             {
-                Log("启动失败（端口未监听），请查看上面的日志");
-                ShowError("启动失败：端口未监听，请查看日志。");
-                RefreshStatus();
-                return;
+                Thread.Sleep(500);
+                return false;
             }
             sw.Restart();
             while (sw.Elapsed.TotalSeconds < 10 && capturedUrl == null)
@@ -459,11 +486,8 @@ namespace DshLauncher
             currentUrl = capturedUrl != null ? capturedUrl : "http://127.0.0.1:" + port;
             cachedPid = FindPid();
             Dbg("pid=" + cachedPid + " url=" + currentUrl);
-            Log("已启动（PID " + cachedPid + "）");
-            Log("地址：" + currentUrl);
-            RefreshStatus();
+            return true;
         }
-
         private void ShowError(string msg)
         {
             try
@@ -533,6 +557,8 @@ namespace DshLauncher
                 RefreshStatus();
                 return;
             }
+            SetBusy("状态：正在关闭…");
+            Log("正在关闭中…");
             string err = RunTaskkill(pid, false);
             WaitClosed(5);
             if (IsListening())
@@ -554,11 +580,24 @@ namespace DshLauncher
                 cachedPid = 0;
                 Log("已关闭");
             }
+            busy = false;
             RefreshStatus();
+        }
+
+        private void SetBusy(string text)
+        {
+            busy = true;
+            lblStatus.Text = text;
+            lblStatus.ForeColor = Color.FromArgb(0, 100, 200);
+            btnStart.Enabled = false;
+            btnRestart.Enabled = false;
+            btnStop.Enabled = false;
+            btnOpen.Enabled = false;
         }
 
         private void RefreshStatus()
         {
+            if (busy) return;
             bool up = IsListening();
             if (up)
             {
