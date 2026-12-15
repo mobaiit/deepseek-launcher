@@ -46,7 +46,7 @@ namespace DshLauncher
         private void BuildUi()
         {
             Text = "DeepSeek 启动器";
-            Size = new Size(520, 500);
+            Size = new Size(520, 470);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
