@@ -1,0 +1,52 @@
+# DeepSeek 启动器
+
+一个约 140 KB 的 Windows 单文件启动器，用来一键 **启动 / 重启 / 关闭** DeepSeek Web（DSH）。
+
+![screenshot](screenshot.png)
+
+## 功能
+
+- 一键启动 / 重启 / 关闭 DSH Web，实时显示运行状态与 PID
+- 启动就绪后自动抓取带 token 的登录地址，点击"打开界面"即可进入
+- 内嵌 DeepSeek 鲸鱼图标与 logo，无黑框、无外部脚本依赖
+- 仅依赖 Windows 自带的 .NET Framework 4.x（Win10/11 内置）
+
+## 使用
+
+1. 下载 `DeepSeekLauncher.exe`，双击运行。
+2. 点"启动"：
+   - 本机已安装 DSH（`dsh` 在 PATH 中，或设置了 `DSH_INSTALL_DIR`）→ 直接启动；
+   - 未检测到 Node.js / DSH → 弹窗询问，确认后自动下载 Node.js 便携版（约 30 MB，解压到 `%LOCALAPPDATA%\DeepSeekWeb`，免管理员权限），随后执行 `npx -y @deepseek-ai/dsh web` 拉取并启动 DSH。
+3. 首次使用需联网下载 Node / DSH；之后有缓存，无需重复下载。
+
+## 查找顺序
+
+1. 环境变量 `DSH_NODE_EXECUTABLE` / `DSH_INSTALL_DIR`
+2. `node.exe`（PATH、exe 同目录、`%APPDATA%\npm`）旁边的 `node_modules\@deepseek-ai\dsh\lib\bin.js`
+3. PATH 中的 `dsh.cmd`
+4. PATH 中的 `npx.cmd` → `npx -y @deepseek-ai/dsh web`
+
+## 可选参数 / 环境变量
+
+| 项目 | 说明 |
+| --- | --- |
+| `DeepSeekLauncher.exe 3081` | 指定端口（默认 3080） |
+| `DSH_WORKSPACE` | 指定工作目录；否则用 `文档\deepseek-harness\default-workspace`，不存在时退回 exe 所在目录 |
+| `DSH_LAUNCHER_DEBUG=1` | 在 exe 同目录输出调试日志 `dsh-launcher-debug.txt` |
+
+## 从源码构建
+
+`DeepSeekLauncher.cs` 可用 .NET Framework 自带的 `csc.exe` 编译：
+
+```bat
+csc /target:winexe /out:DeepSeekLauncher.exe ^
+  /win32icon:deepseek.ico /resource:deepseek-logo.png,deepseek-logo.png ^
+  /reference:System.Windows.Forms.dll /reference:System.Drawing.dll DeepSeekLauncher.cs
+```
+
+图标与 logo 分别取自 `https://www.deepseek.com/favicon.ico`，构建时转成多尺寸 ico 与 png 后嵌入。
+
+## 说明
+
+- 非 DeepSeek 官方工具；图标与 logo 版权归深度求索所有。
+- 启动器只负责启动 DSH Web，模型与 API key 需在 DSH 页面内配置。
