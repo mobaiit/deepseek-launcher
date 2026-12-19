@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.3.5";
+        private const string LauncherVersion = "1.3.6";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -307,15 +307,110 @@ namespace DshLauncher
         {
             if (btnRollback == null) return;
             string current = EffectiveDshVersion();
-            if (previousDshVersion != null && previousDshVersion != current)
+            btnRollback.Enabled = current != null;
+            btnRollback.Text = current == null
+                ? "回退 DSH 到旧版（未安装）"
+                : "回退 DSH 到旧版（选择版本）";
+        }
+
+        // 从 npm 拉全部历史版本，新到旧排序。拉不到返回空列表。
+        private List<string> FetchDshVersions()
+        {
+            List<string> versions = new List<string>();
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+            foreach (string registry in NpmRegistries())
             {
-                btnRollback.Enabled = true;
-                btnRollback.Text = "回退 DSH 到旧版（" + previousDshVersion + (BackupDshVersion() == previousDshVersion ? "，本地已有" : "，需下载") + "）";
+                try
+                {
+                    string url = registry.TrimEnd(new char[] { '/' }) + "/@deepseek-ai%2fdsh";
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Timeout = 10000;
+                    req.ReadWriteTimeout = 10000;
+                    req.UserAgent = "DeepSeekLauncher";
+                    req.Accept = "application/vnd.npm.install-v1+json";
+                    using (WebResponse resp = req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string json = sr.ReadToEnd();
+                        foreach (Match m in Regex.Matches(json, "\"version\"\\s*:\\s*\"([^\"]+)\""))
+                        {
+                            string v = m.Groups[1].Value;
+                            if (!versions.Contains(v)) versions.Add(v);
+                        }
+                    }
+                    if (versions.Count > 0) break;
+                }
+                catch { }
             }
-            else
+            versions.Sort(delegate(string a, string b) { return CompareSemver(b, a); });
+            return versions;
+        }
+
+        // 版本选择弹窗，返回选中的版本号，取消返回 null。
+        private string PickDshVersion(string current)
+        {
+            List<string> versions = FetchDshVersions();
+            if (versions.Count == 0)
             {
-                btnRollback.Enabled = false;
-                btnRollback.Text = "回退 DSH 到旧版（暂无）";
+                ShowError("拉取版本列表失败，请检查网络后重试。");
+                return null;
+            }
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "回退 DeepSeek Harness";
+                dlg.Size = new Size(340, 420);
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.Font = new Font("Microsoft YaHei UI", 10f);
+                Label tip = new Label();
+                tip.Text = "选择要回退到的版本（当前 " + current + "）：";
+                tip.AutoSize = true;
+                tip.Location = new Point(16, 14);
+                dlg.Controls.Add(tip);
+                ListBox list = new ListBox();
+                list.Location = new Point(16, 42);
+                list.Size = new Size(292, 288);
+                foreach (string v in versions)
+                {
+                    string label = v;
+                    if (v == current) label += "（当前版本）";
+                    else if (v == previousDshVersion) label += "（上一个版本）";
+                    list.Items.Add(label);
+                }
+                int preselect = -1;
+                for (int i = 0; i < versions.Count; i++)
+                {
+                    if (versions[i] == previousDshVersion) { preselect = i; break; }
+                }
+                if (preselect < 0)
+                {
+                    for (int i = 0; i < versions.Count; i++)
+                    {
+                        if (CompareSemver(versions[i], current) < 0) { preselect = i; break; }
+                    }
+                }
+                if (preselect >= 0) list.SelectedIndex = preselect;
+                dlg.Controls.Add(list);
+                Button ok = new Button();
+                ok.Text = "回退到选中版本";
+                ok.Location = new Point(16, 342);
+                ok.Size = new Size(140, 32);
+                ok.DialogResult = DialogResult.OK;
+                dlg.Controls.Add(ok);
+                Button cancel = new Button();
+                cancel.Text = "取消";
+                cancel.Location = new Point(168, 342);
+                cancel.Size = new Size(140, 32);
+                cancel.DialogResult = DialogResult.Cancel;
+                dlg.Controls.Add(cancel);
+                list.DoubleClick += delegate { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+                dlg.AcceptButton = ok;
+                dlg.CancelButton = cancel;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+                if (list.SelectedIndex < 0) return null;
+                return versions[list.SelectedIndex];
             }
         }
 
@@ -325,9 +420,15 @@ namespace DshLauncher
         private void ManualRollbackDsh()
         {
             if (busy) return;
-            string target = previousDshVersion;
             string current = InstalledDshVersion() ?? EffectiveDshVersion();
-            if (target == null || target == current) return;
+            if (current == null) return;
+            string target = PickDshVersion(current);
+            if (target == null) return;
+            if (target == current)
+            {
+                MessageBox.Show(this, "选中的就是当前版本 " + current + "，不用回退。", "回退 DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             bool localBackup = BackupDshVersion() == target;
             DialogResult r = MessageBox.Show(this,
                 "确定把 DeepSeek Harness 从 " + current + " 回退到 " + target + " 吗？\n\n" + (localBackup
@@ -369,12 +470,12 @@ namespace DshLauncher
                 catch (Exception ex) { Log("回退失败：" + ex.Message); return; }
             }
             else if (!SwapInStaging()) return;
-            rolledBackFromVersion = current;
+            rolledBackFromVersion = CompareSemver(target, current) < 0 ? current : null;
             previousDshVersion = current;
             availableDshVersion = null;
             declinedDshVersion = null;
             SaveSettings();
-            Log("DSH 已回退到 " + (InstalledDshVersion() ?? target));
+            Log("DSH 已切换到 " + (InstalledDshVersion() ?? target));
             UpdateVersionLabel();
             RefreshRollbackButton();
             if (wasRunning) DoStart();
