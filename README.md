@@ -19,7 +19,7 @@
 
 ## 使用
 
-1. 下载 `DeepSeekLauncher.exe`，双击运行。
+1. 到 [Releases](https://github.com/mobaiit/deepseek-launcher/releases) 下载 `DeepSeekLauncher.exe`，双击运行。仓库里只放源码，exe 只随 Release 发布。
 2. 点"启动"：
    - 本机已安装 DSH（`dsh` 在 PATH 中，或设置了 `DSH_INSTALL_DIR`）→ 直接启动；
    - 未检测到 DSH → 自动安装到 `%LOCALAPPDATA%\DeepSeekLauncher\dsh-runtime`（`npm install --prefix … @deepseek-ai/dsh@latest`，先试 npmmirror、失败换 npm 官方源），装好后直接启动。Node.js 版本不够（DSH 需要 24.22.3+ 的 24.x，或 26.13.1+）或没装时，会弹窗询问，确认后自动下载 Node.js 便携版（约 30 MB，解压到 `%LOCALAPPDATA%\DeepSeekLauncher`，免管理员权限）。
