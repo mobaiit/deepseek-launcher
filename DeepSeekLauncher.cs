@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.3.1";
+        private const string LauncherVersion = "1.3.2";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -58,6 +58,9 @@ namespace DshLauncher
         private bool setAutoUpdateLauncher = true;
         private string availableDshVersion = null;
         private string availableLauncherVersion = null;
+        private string declinedDshVersion = null;
+        private string rolledBackFromVersion = null;
+        private Button btnRollback = null;
         private DateTime nextUpdateCheck = DateTime.MinValue;
         private bool startupUpdateChecked = false;
         public bool ShowSettingsOnStart = false;
@@ -272,16 +275,94 @@ namespace DshLauncher
 
             int y = 44;
             AddToggle(pageSettings, "开机自启动", "登录 Windows 后自动在后台启动（最小化到托盘）", y, setAutoStart, delegate(bool v) { SettingAutoStart = v; });
-            y += 66;
+            y += 62;
             AddToggle(pageSettings, "关闭窗口时最小化到托盘", "关闭主窗口时不退出，继续在托盘看护 DSH", y, setMinimizeToTray, delegate(bool v) { SettingMinimizeToTray = v; });
-            y += 66;
+            y += 62;
             AddToggle(pageSettings, "启动时自动启动 DSH", "启动器运行后自动启动 DSH Web 服务", y, setAutoStartDsh, delegate(bool v) { SettingAutoStartDsh = v; });
-            y += 66;
+            y += 62;
             AddToggle(pageSettings, "DSH 掉线自动重启", "检测到 DSH 停止时自动重新启动（手动关闭不触发）", y, setWatchdog, delegate(bool v) { SettingWatchdog = v; });
-            y += 66;
-            AddToggle(pageSettings, "自动更新 DeepSeek Harness", "默认关闭，仅提示有新版；开启后静默更新", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
-            y += 66;
+            y += 62;
+            AddToggle(pageSettings, "自动更新 DeepSeek Harness", "默认关闭，仅提示有新版；开启后检测到新版弹窗确认", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
+            y += 62;
             AddToggle(pageSettings, "自动更新启动器", "默认开启，静默更新；关闭后仅提示有新版", y, setAutoUpdateLauncher, delegate(bool v) { SettingAutoUpdateLauncher = v; });
+
+            btnRollback = new Button();
+            btnRollback.Location = new Point(16, y + 62);
+            btnRollback.Size = new Size(402, 28);
+            btnRollback.Font = new Font("Microsoft YaHei UI", 9.5f);
+            btnRollback.Click += delegate { ManualRollbackDsh(); };
+            pageSettings.Controls.Add(btnRollback);
+            RefreshRollbackButton();
+        }
+
+        private string BackupDshVersion()
+        {
+            return DshVersionAt(Path.Combine(BackupDir(), "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
+        }
+
+        private void RefreshRollbackButton()
+        {
+            if (btnRollback == null) return;
+            string backup = BackupDshVersion();
+            if (backup != null)
+            {
+                btnRollback.Enabled = true;
+                btnRollback.Text = "回退 DeepSeek Harness 到旧版（" + backup + "）";
+            }
+            else
+            {
+                btnRollback.Enabled = false;
+                btnRollback.Text = "回退 DeepSeek Harness 到旧版（暂无旧版备份）";
+            }
+        }
+
+        // 手动回退：当前版和备份版互换，之后还能再点一次换回来。
+        // 回退后自动更新不会再把刚回退掉的那个版本装回来，
+        // 等出现更新的版本或手动点「检查更新」才会再更新。
+        private void ManualRollbackDsh()
+        {
+            if (busy) return;
+            string backup = BackupDshVersion();
+            if (backup == null) return;
+            string current = InstalledDshVersion() ?? EffectiveDshVersion() ?? "当前版本";
+            DialogResult r = MessageBox.Show(this,
+                "确定把 DeepSeek Harness 从 " + current + " 回退到 " + backup + " 吗？\n\n服务正在运行的话会先停止，回退后自动重新启动。之后还能在设置里再换回来。",
+                "回退 DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return;
+            bool wasRunning = IsListening();
+            if (wasRunning)
+            {
+                DoStop();
+                if (IsListening()) { Log("无法停止 DSH，回退取消"); return; }
+            }
+            string runtime = DshRuntimeDir();
+            string backupDir = BackupDir();
+            string swap = runtime + "-swap";
+            try
+            {
+                if (Directory.Exists(swap)) Directory.Delete(swap, true);
+                if (Directory.Exists(runtime)) Directory.Move(runtime, swap);
+                Directory.Move(backupDir, runtime);
+                if (Directory.Exists(swap)) Directory.Move(swap, backupDir);
+            }
+            catch (Exception ex)
+            {
+                Log("回退失败：" + ex.Message);
+                try
+                {
+                    if (!Directory.Exists(runtime) && Directory.Exists(swap)) Directory.Move(swap, runtime);
+                }
+                catch { }
+                return;
+            }
+            rolledBackFromVersion = current;
+            SaveSettings();
+            availableDshVersion = null;
+            declinedDshVersion = null;
+            Log("DSH 已回退到 " + (InstalledDshVersion() ?? backup));
+            UpdateVersionLabel();
+            RefreshRollbackButton();
+            if (wasRunning) DoStart();
         }
 
         private void AddToggle(Panel page, string titleText, string desc, int y, bool initial, Action<bool> changed)
@@ -927,7 +1008,9 @@ namespace DshLauncher
             string v = EffectiveDshVersion();
             string txt = "DSH 版本：" + (v ?? "未安装（启动时自动安装）");
             if (v != null && managed == null) txt += "（本机已有）";
-            if (availableDshVersion != null) txt += "（有新版 " + availableDshVersion + "）";
+            string pending = PendingDshVersion();
+            if (pending != null && (v == null || CompareSemver(pending, v) > 0)) txt += "（新版 " + pending + " 已下载，下次启动时应用）";
+            else if (availableDshVersion != null) txt += "（有新版 " + availableDshVersion + "）";
             if (availableLauncherVersion != null) txt += "  启动器有新版 " + availableLauncherVersion;
             if (lblVersion.Text != txt) lblVersion.Text = txt;
         }
@@ -990,8 +1073,122 @@ namespace DshLauncher
             return null;
         }
 
-        // 检查并自动更新到 latest。先装到临时目录验证成功再替换，
-        // 更新失败保留旧版继续用。返回 true 表示已更新。
+        private string StagingDir() { return DshRuntimeDir() + "-new"; }
+        private string BackupDir() { return DshRuntimeDir() + "-old"; }
+
+        // 已下载好、等下次启动时应用的新版版本号，没有则 null。
+        private string PendingDshVersion()
+        {
+            return DshVersionAt(Path.Combine(StagingDir(), "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
+        }
+
+        // 把临时目录里的新版换到正式目录，旧版留在备份目录，
+        // 等新版确认能启动后再删，启动失败可回滚。
+        private bool SwapInStaging()
+        {
+            string runtime = DshRuntimeDir();
+            string backup = BackupDir();
+            try
+            {
+                if (Directory.Exists(backup)) Directory.Delete(backup, true);
+                if (Directory.Exists(runtime)) Directory.Move(runtime, backup);
+                Directory.Move(StagingDir(), runtime);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("替换 DSH 目录失败：" + ex.Message + "，尝试恢复旧版");
+                try
+                {
+                    if (!Directory.Exists(runtime) && Directory.Exists(backup)) Directory.Move(backup, runtime);
+                }
+                catch { }
+                return false;
+            }
+        }
+
+        // 服务没在运行时，把已下载的新版应用上。自动更新关闭时不应用，
+        // 等手动点「检查更新」。返回 true 表示已应用。
+        private bool ApplyPendingDshUpdate(bool manual)
+        {
+            if (IsListening()) return false;
+            string pending = PendingDshVersion();
+            if (pending == null) return false;
+            string current = EffectiveDshVersion();
+            if (current != null && CompareSemver(pending, current) <= 0)
+            {
+                try { Directory.Delete(StagingDir(), true); } catch { }
+                return false;
+            }
+            if (!setAutoUpdateDsh && !manual) return false;
+            Log("应用已下载的 DSH 新版 " + pending + "…");
+            if (!SwapInStaging()) return false;
+            availableDshVersion = null;
+            rolledBackFromVersion = null;
+            SaveSettings();
+            Log("DSH 已更新到 " + (InstalledDshVersion() ?? pending) + "，旧版备份已保留，可在设置里手动回退");
+            UpdateVersionLabel();
+            RefreshRollbackButton();
+            return true;
+        }
+
+        // 新版启动失败时回滚：有备份目录就换回备份；
+        // 没有备份但本机还有手动/全局装的旧版，就删掉新版让旧版生效。
+        private bool RollbackDsh()
+        {
+            string runtime = DshRuntimeDir();
+            string backup = BackupDir();
+            try
+            {
+                if (Directory.Exists(backup))
+                {
+                    if (Directory.Exists(runtime)) Directory.Delete(runtime, true);
+                    Directory.Move(backup, runtime);
+                    Log("新版启动失败，已回滚到旧版 " + (InstalledDshVersion() ?? ""));
+                    UpdateVersionLabel();
+                    RefreshRollbackButton();
+                    return true;
+                }
+                if (Directory.Exists(runtime) && ExternalBinJs() != null)
+                {
+                    Directory.Delete(runtime, true);
+                    Log("新版启动失败，已回滚到本机原有旧版 " + (EffectiveDshVersion() ?? ""));
+                    UpdateVersionLabel();
+                    return true;
+                }
+            }
+            catch (Exception ex) { Log("回滚失败：" + ex.Message); }
+            return false;
+        }
+
+        // 启动器目录之外本机已有的 DSH（手动/全局安装），没有则 null。
+        private string ExternalBinJs()
+        {
+            List<string> candidates = new List<string>();
+            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+            candidates.Add(Path.Combine(exeDir, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
+            string node = FindInPath("node.exe");
+            if (node != null)
+            {
+                string nd = Path.GetDirectoryName(node);
+                candidates.Add(Path.Combine(nd, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
+                candidates.Add(Path.Combine(nd, "..\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
+            }
+            string appdata = Environment.GetEnvironmentVariable("APPDATA");
+            if (!string.IsNullOrEmpty(appdata)) candidates.Add(Path.Combine(appdata, "npm\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
+            foreach (string c in candidates)
+            {
+                try { if (File.Exists(c)) return Path.GetFullPath(c); }
+                catch { }
+            }
+            if (FindInPath("dsh.cmd") != null) return FindInPath("dsh.cmd");
+            return null;
+        }
+
+        // 检查并更新到 latest。先装到临时目录验证成功再替换，
+        // 更新失败保留旧版继续用。服务正在运行且是自动检查时，
+        // 只下载不应用，等下次启动或停止服务时再换，不打断使用；
+        // 手动点「检查更新」则立即应用。返回 true 表示已应用更新。
         private bool TryAutoUpdateDsh(bool manual)
         {
             string installDir = Environment.GetEnvironmentVariable("DSH_INSTALL_DIR");
@@ -1024,6 +1221,46 @@ namespace DshLauncher
                 }
                 return false;
             }
+            if (!manual && rolledBackFromVersion != null && latest == rolledBackFromVersion)
+            {
+                if (availableDshVersion != latest)
+                {
+                    availableDshVersion = latest;
+                    Log("DSH " + latest + " 是你手动回退掉的版本，自动更新跳过，点「检查更新」可手动更新");
+                    UpdateVersionLabel();
+                }
+                return false;
+            }
+            if (!manual && current != null)
+            {
+                if (declinedDshVersion == latest) return false;
+                DialogResult r = MessageBox.Show(this,
+                    "检测到 DeepSeek Harness 新版 " + latest + "（当前 " + current + "）。\n\n选「是」立即更新" + (IsListening() ? "，服务会短暂重启" : "") + "；选「否」稍后更新，本次运行不再提示这个版本。",
+                    "DeepSeek Harness 有新版", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r != DialogResult.Yes)
+                {
+                    declinedDshVersion = latest;
+                    availableDshVersion = latest;
+                    Log("已选择稍后更新 DSH " + latest + "，点「检查更新」可随时手动更新");
+                    UpdateVersionLabel();
+                    return false;
+                }
+            }
+            string pending = PendingDshVersion();
+            if (pending != null && CompareSemver(pending, current) > 0)
+            {
+                if (IsListening() && !manual)
+                {
+                    if (availableDshVersion != pending)
+                    {
+                        availableDshVersion = pending;
+                        Log("DSH 新版 " + pending + " 已下载，下次启动时自动应用");
+                        UpdateVersionLabel();
+                    }
+                    return false;
+                }
+                return ApplyPendingDshUpdate(manual);
+            }
             availableDshVersion = null;
             Log(current == null
                 ? "检测到 DSH 最新版 " + latest + "，开始自动安装…"
@@ -1051,29 +1288,15 @@ namespace DshLauncher
                 Log("更新前先停止正在运行的 DSH…");
                 int pid = FindPid();
                 if (pid != 0) { RunTaskkill(pid, false); WaitClosed(5); }
-                if (IsListening()) { Log("无法停止 DSH，取消本次更新，下次启动时再试"); return false; }
+                if (IsListening()) { Log("无法停止 DSH，新版已下载，下次启动时自动应用"); UpdateVersionLabel(); return false; }
             }
-            string runtime = DshRuntimeDir();
-            string backup = runtime + "-old";
-            try
-            {
-                if (Directory.Exists(backup)) Directory.Delete(backup, true);
-                if (Directory.Exists(runtime)) Directory.Move(runtime, backup);
-                Directory.Move(staging, runtime);
-                if (Directory.Exists(backup)) Directory.Delete(backup, true);
-            }
-            catch (Exception ex)
-            {
-                Log("替换 DSH 目录失败：" + ex.Message + "，尝试恢复旧版");
-                try
-                {
-                    if (!Directory.Exists(runtime) && Directory.Exists(backup)) Directory.Move(backup, runtime);
-                }
-                catch { }
-                return false;
-            }
-            Log("DSH 已更新到 " + (InstalledDshVersion() ?? latest));
+            if (!SwapInStaging()) return false;
+            rolledBackFromVersion = null;
+            declinedDshVersion = null;
+            SaveSettings();
+            Log("DSH 已更新到 " + (InstalledDshVersion() ?? latest) + "，旧版备份已保留，可在设置里手动回退");
             UpdateVersionLabel();
+            RefreshRollbackButton();
             if (wasRunning) desiredRunning = true;
             return true;
         }
@@ -1316,6 +1539,7 @@ namespace DshLauncher
             SetBusy("状态：启动中…");
             try
             {
+                ApplyPendingDshUpdate(false);
                 TryAutoUpdateDsh(false);
                 LaunchSpec spec = BuildLaunch();
                 if (spec == null && EnsureDsh()) spec = BuildLaunch();
@@ -1326,15 +1550,25 @@ namespace DshLauncher
                 }
                 Log("启动中…");
                 bool ok = false;
-                for (int attempt = 1; attempt <= 3 && !ok; attempt++)
+                for (int round = 0; round < 2 && !ok; round++)
                 {
-                    if (attempt > 1)
+                    if (round > 0)
                     {
-                        Log("启动失败，2 秒后重试（第 " + attempt + " 次）…");
-                        try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch { }
-                        Thread.Sleep(2000);
+                        spec = BuildLaunch();
+                        if (spec == null) break;
+                        Log("回滚后重新启动…");
                     }
-                    ok = TryStartOnce(spec);
+                    for (int attempt = 1; attempt <= 3 && !ok; attempt++)
+                    {
+                        if (attempt > 1)
+                        {
+                            Log("启动失败，2 秒后重试（第 " + attempt + " 次）…");
+                            try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch { }
+                            Thread.Sleep(2000);
+                        }
+                        ok = TryStartOnce(spec);
+                    }
+                    if (!ok && round == 0 && !RollbackDsh()) break;
                 }
                 if (ok)
                 {
@@ -1708,6 +1942,7 @@ namespace DshLauncher
                         setWatchdog = Convert.ToInt32(k.GetValue("Watchdog", 1)) == 1;
                         setAutoUpdateDsh = Convert.ToInt32(k.GetValue("AutoUpdateDsh4", 0)) == 1;
                         setAutoUpdateLauncher = Convert.ToInt32(k.GetValue("AutoUpdateLauncher2", 1)) == 1;
+                        rolledBackFromVersion = k.GetValue("RolledBackFromVersion", null) as string;
                     }
                 }
             }
@@ -1727,6 +1962,8 @@ namespace DshLauncher
                     k.SetValue("AutoUpdateDsh4", setAutoUpdateDsh ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoUpdateLauncher2", setAutoUpdateLauncher ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoStart", setAutoStart ? 1 : 0, RegistryValueKind.DWord);
+                    if (rolledBackFromVersion != null) k.SetValue("RolledBackFromVersion", rolledBackFromVersion, RegistryValueKind.String);
+                    else try { k.DeleteValue("RolledBackFromVersion", false); } catch { }
                 }
             }
             catch { }
@@ -1947,6 +2184,7 @@ namespace DshLauncher
                 watchdogFails = 0;
                 watchdogNext = DateTime.MinValue;
                 Log("已关闭");
+                ApplyPendingDshUpdate(false);
             }
             busy = false;
             RefreshStatus();
