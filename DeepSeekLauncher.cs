@@ -435,7 +435,7 @@ namespace DshLauncher
         private string FindInPath(string exeName)
         {
             string path = Environment.GetEnvironmentVariable("PATH") ?? "";
-            string[] dirs = path.Split(';');
+            string[] dirs = path.Split(new char[] { ';' });
             foreach (string d in dirs)
             {
                 if (d == null) continue;
@@ -867,7 +867,7 @@ namespace DshLauncher
                 {
                     string outp = p.StandardOutput.ReadToEnd();
                     p.WaitForExit(3000);
-                    string[] lines = outp.Split('\n');
+                    string[] lines = outp.Split(new char[] { '\n' });
                     foreach (string raw in lines)
                     {
                         string line = raw.Trim();
@@ -915,7 +915,7 @@ namespace DshLauncher
                     if (lastNl < 0) return;
                     string chunk = Encoding.UTF8.GetString(buf, 0, lastNl + 1);
                     logOffset += lastNl + 1;
-                    string[] lines = chunk.Split('\n');
+                    string[] lines = chunk.Split(new char[] { '\n' });
                     foreach (string raw in lines)
                     {
                         string line = raw.TrimEnd('\r');
@@ -1063,7 +1063,7 @@ namespace DshLauncher
         private List<string> SplitPatchEntries(string text)
         {
             List<string> entries = new List<string>();
-            string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split(new char[] { '\n' });
             StringBuilder cur = null;
             foreach (string line in lines)
             {
@@ -1080,7 +1080,7 @@ namespace DshLauncher
 
         private string EntryId(string entry)
         {
-            string[] lines = entry.Split('\n');
+            string[] lines = entry.Split(new char[] { '\n' });
             foreach (string l in lines)
             {
                 if (l.StartsWith("- id:")) return l.Substring(5).Trim();
@@ -1243,7 +1243,7 @@ namespace DshLauncher
             }
             string header = "";
             int firstEntry = -1;
-            string[] rawLines = patchText.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            string[] rawLines = patchText.Replace("\r\n", "\n").Replace("\r", "\n").Split(new char[] { '\n' });
             for (int i = 0; i < rawLines.Length; i++) if (rawLines[i].StartsWith("- ")) { firstEntry = i; break; }
             if (firstEntry > 0) header = string.Join("\n", rawLines, 0, firstEntry).TrimEnd();
             StringBuilder sb = new StringBuilder();
