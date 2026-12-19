@@ -28,7 +28,8 @@ namespace DshLauncher
         private Label lblStatus;
         private Label lblUrl;
         private TextBox txtLog;
-        private Button btnStart, btnRestart, btnStop, btnOpen, btnExport, btnImport, btnSettings;
+        private Button btnStart, btnRestart, btnStop, btnOpen, btnExport, btnImport, btnSettings, btnUpdate;
+        private Label lblVersion;
         private PictureBox picLogo;
         private LinkLabel lblQq;
         private Button btnNavStatus, btnNavSettings, btnNavAbout;
@@ -52,6 +53,8 @@ namespace DshLauncher
         private bool setMinimizeToTray = true;
         private bool setAutoStartDsh = true;
         private bool setWatchdog = true;
+        private bool setAutoUpdateDsh = true;
+        private DateTime nextUpdateCheck = DateTime.MinValue;
         public bool ShowSettingsOnStart = false;
         public int StartPage = 0;
 
@@ -111,6 +114,7 @@ namespace DshLauncher
             ShowPage(0);
 
             btnStart.Click += delegate { DoStart(); };
+            btnUpdate.Click += delegate { ManualUpdateCheck(); };
             btnExport.Click += delegate { ExportProviders(); };
             btnImport.Click += delegate { ImportProviders(); };
             btnRestart.Click += delegate { DoStop(); DoStart(); };
@@ -124,7 +128,7 @@ namespace DshLauncher
 
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 2000;
-            timer.Tick += delegate { RefreshStatus(); PumpLog(); };
+            timer.Tick += delegate { RefreshStatus(); PumpLog(); PeriodicUpdateCheck(); };
             Shown += delegate
             {
                 RefreshStatus();
@@ -233,13 +237,20 @@ namespace DshLauncher
             btnOpen = MakePageButton(pageStatus, "打开界面", 16, 144);
             btnExport = MakePageButton(pageStatus, "导出配置", 150, 144);
             btnImport = MakePageButton(pageStatus, "导入配置", 284, 144);
+            btnUpdate = MakePageButton(pageStatus, "检查更新", 16, 182);
+            lblVersion = new Label();
+            lblVersion.AutoSize = true;
+            lblVersion.Location = new Point(150, 190);
+            lblVersion.ForeColor = Color.DimGray;
+            lblVersion.Text = "DSH 版本：检测中…";
+            pageStatus.Controls.Add(lblVersion);
 
             txtLog = new TextBox();
             txtLog.Multiline = true;
             txtLog.ReadOnly = true;
             txtLog.ScrollBars = ScrollBars.Vertical;
-            txtLog.Location = new Point(16, 188);
-            txtLog.Size = new Size(402, 224);
+            txtLog.Location = new Point(16, 224);
+            txtLog.Size = new Size(402, 188);
             txtLog.Font = new Font("Consolas", 9f);
             pageStatus.Controls.Add(txtLog);
         }
@@ -253,14 +264,16 @@ namespace DshLauncher
             title.Location = new Point(16, 14);
             pageSettings.Controls.Add(title);
 
-            int y = 56;
+            int y = 48;
             AddToggle(pageSettings, "开机自启动", "登录 Windows 后自动在后台启动（最小化到托盘）", y, setAutoStart, delegate(bool v) { SettingAutoStart = v; });
-            y += 86;
+            y += 72;
             AddToggle(pageSettings, "关闭窗口时最小化到托盘", "关闭主窗口时不退出，继续在托盘看护 DSH", y, setMinimizeToTray, delegate(bool v) { SettingMinimizeToTray = v; });
-            y += 86;
+            y += 72;
             AddToggle(pageSettings, "启动时自动启动 DSH", "启动器运行后自动启动 DSH Web 服务", y, setAutoStartDsh, delegate(bool v) { SettingAutoStartDsh = v; });
-            y += 86;
+            y += 72;
             AddToggle(pageSettings, "DSH 掉线自动重启", "检测到 DSH 停止时自动重新启动（手动关闭不触发）", y, setWatchdog, delegate(bool v) { SettingWatchdog = v; });
+            y += 72;
+            AddToggle(pageSettings, "自动更新 DSH", "启动时和每 6 小时检查新版，有新版自动更新并重启", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
         }
 
         private void AddToggle(Panel page, string titleText, string desc, int y, bool initial, Action<bool> changed)
@@ -330,7 +343,7 @@ namespace DshLauncher
             card.Controls.Add(name);
 
             Label ver = new Label();
-            ver.Text = "版本 1.0.0";
+            ver.Text = "版本 1.1.0";
             ver.ForeColor = Color.Gray;
             ver.AutoSize = true;
             ver.Location = new Point(18, 52);
@@ -692,8 +705,12 @@ namespace DshLauncher
 
         private void CleanRuntimeInstall()
         {
-            string runtime = DshRuntimeDir();
-            if (!runtime.EndsWith("DeepSeekLauncher\\dsh-runtime", StringComparison.OrdinalIgnoreCase)) return;
+            CleanInstallDir(DshRuntimeDir());
+        }
+
+        private void CleanInstallDir(string runtime)
+        {
+            if (runtime.IndexOf("DeepSeekLauncher\\dsh-runtime", StringComparison.OrdinalIgnoreCase) < 0) return;
             try
             {
                 string nm = Path.Combine(runtime, "node_modules");
@@ -709,7 +726,11 @@ namespace DshLauncher
 
         private bool TryInstallDsh(string nodeExe, string registry)
         {
-            string runtime = DshRuntimeDir();
+            return TryInstallDshTo(nodeExe, registry, DshRuntimeDir());
+        }
+
+        private bool TryInstallDshTo(string nodeExe, string registry, string runtime)
+        {
             try { Directory.CreateDirectory(runtime); }
             catch (Exception ex) { Log("创建安装目录失败：" + ex.Message); return false; }
             string pkgJson = Path.Combine(runtime, "package.json");
@@ -792,9 +813,10 @@ namespace DshLauncher
                 Log("自动安装 DSH 出错：" + ex.Message);
                 return false;
             }
-            if (!File.Exists(RuntimeBinJs()))
+            string binJs = Path.Combine(runtime, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js");
+            if (!File.Exists(binJs))
             {
-                Log("npm 报告成功，但没找到 " + RuntimeBinJs());
+                Log("npm 报告成功，但没找到 " + binJs);
                 return false;
             }
             return true;
@@ -810,11 +832,7 @@ namespace DshLauncher
                 return false;
             }
             Log("未检测到 DSH，开始自动安装（首次需要联网，约几分钟）…");
-            List<string> registries = new List<string>();
-            string custom = Environment.GetEnvironmentVariable("DSH_NPM_REGISTRY");
-            if (!string.IsNullOrEmpty(custom)) registries.Add(custom.Trim());
-            if (!registries.Contains("https://registry.npmmirror.com")) registries.Add("https://registry.npmmirror.com");
-            if (!registries.Contains("https://registry.npmjs.org/")) registries.Add("https://registry.npmjs.org/");
+            List<string> registries = NpmRegistries();
             for (int i = 0; i < registries.Count; i++)
             {
                 Log("使用 npm 源：" + registries[i]);
@@ -828,6 +846,189 @@ namespace DshLauncher
             }
             Log("DSH 自动安装失败：所有 npm 源都没装上。请检查网络/代理后重试，或手动执行 npm install -g @deepseek-ai/dsh@latest");
             return false;
+        }
+
+
+        private List<string> NpmRegistries()
+        {
+            List<string> registries = new List<string>();
+            string custom = Environment.GetEnvironmentVariable("DSH_NPM_REGISTRY");
+            if (!string.IsNullOrEmpty(custom)) registries.Add(custom.Trim());
+            if (!registries.Contains("https://registry.npmmirror.com")) registries.Add("https://registry.npmmirror.com");
+            if (!registries.Contains("https://registry.npmjs.org/")) registries.Add("https://registry.npmjs.org/");
+            return registries;
+        }
+
+        private string InstalledDshVersion()
+        {
+            try
+            {
+                string pkg = Path.Combine(DshRuntimeDir(), "node_modules\\@deepseek-ai\\dsh\\package.json");
+                if (!File.Exists(pkg)) return null;
+                Match m = Regex.Match(File.ReadAllText(pkg), "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                if (m.Success) return m.Groups[1].Value;
+            }
+            catch { }
+            return null;
+        }
+
+        private void UpdateVersionLabel()
+        {
+            if (lblVersion == null) return;
+            string v = InstalledDshVersion();
+            string txt = "DSH 版本：" + (v ?? "未安装（启动时自动安装）");
+            if (lblVersion.Text != txt) lblVersion.Text = txt;
+        }
+
+        // 返回 >0 表示 a 比 b 新。处理 0.3.0-rc.4 这类预发布号。
+        private int CompareSemver(string a, string b)
+        {
+            if (a == b) return 0;
+            if (a == null) return -1;
+            if (b == null) return 1;
+            string[] pa = a.Split(new char[] { '-' }, 2);
+            string[] pb = b.Split(new char[] { '-' }, 2);
+            int amaj, amin, apat, bmaj, bmin, bpat;
+            if (!TryParseVersion(pa[0], out amaj, out amin, out apat)) return string.Compare(a, b, StringComparison.Ordinal);
+            if (!TryParseVersion(pb[0], out bmaj, out bmin, out bpat)) return string.Compare(a, b, StringComparison.Ordinal);
+            int c = CompareVersion(amaj, amin, apat, bmaj, bmin, bpat);
+            if (c != 0) return c;
+            string preA = pa.Length > 1 ? pa[1] : null;
+            string preB = pb.Length > 1 ? pb[1] : null;
+            if (preA == null && preB == null) return 0;
+            if (preA == null) return 1;
+            if (preB == null) return -1;
+            string[] ia = preA.Split(new char[] { '.' });
+            string[] ib = preB.Split(new char[] { '.' });
+            for (int i = 0; i < Math.Min(ia.Length, ib.Length); i++)
+            {
+                int na, nb;
+                bool isNumA = int.TryParse(ia[i], out na);
+                bool isNumB = int.TryParse(ib[i], out nb);
+                if (isNumA && isNumB) { if (na != nb) return na.CompareTo(nb); }
+                else if (isNumA) return -1;
+                else if (isNumB) return 1;
+                else { int sc = string.Compare(ia[i], ib[i], StringComparison.Ordinal); if (sc != 0) return sc; }
+            }
+            return ia.Length.CompareTo(ib.Length);
+        }
+
+        private string FetchLatestDshVersion()
+        {
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+            foreach (string registry in NpmRegistries())
+            {
+                try
+                {
+                    string url = registry.TrimEnd(new char[] { '/' }) + "/@deepseek-ai%2fdsh";
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Timeout = 8000;
+                    req.ReadWriteTimeout = 8000;
+                    req.UserAgent = "DeepSeekLauncher";
+                    using (WebResponse resp = req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string json = sr.ReadToEnd();
+                        Match m = Regex.Match(json, "\"dist-tags\"\\s*:\\s*\\{[^}]*\"latest\"\\s*:\\s*\"([^\"]+)\"");
+                        if (m.Success) return m.Groups[1].Value;
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        // 检查并自动更新到 latest。先装到临时目录验证成功再替换，
+        // 更新失败保留旧版继续用。返回 true 表示已更新。
+        private bool TryAutoUpdateDsh(bool manual)
+        {
+            string current = InstalledDshVersion();
+            string latest = FetchLatestDshVersion();
+            if (latest == null)
+            {
+                if (manual) Log("检查更新失败：连不上 npm 源");
+                return false;
+            }
+            if (current != null && CompareSemver(latest, current) <= 0)
+            {
+                Log("DSH 已是最新版（" + current + "）");
+                return false;
+            }
+            Log(current == null
+                ? "检测到 DSH 最新版 " + latest + "，开始自动安装…"
+                : "检测到 DSH 新版 " + latest + "（当前 " + current + "），开始自动更新…");
+            string nodeExe = ResolveNodeExeForInstall();
+            if (nodeExe == null) { Log("没有可用的 Node.js，跳过更新"); return false; }
+            string staging = DshRuntimeDir() + "-new";
+            bool installed = false;
+            foreach (string registry in NpmRegistries())
+            {
+                Log("使用 npm 源：" + registry);
+                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+                if (TryInstallDshTo(nodeExe, registry, staging)) { installed = true; break; }
+                Log("该源更新失败，换下一个源重试…");
+            }
+            if (!installed)
+            {
+                Log("DSH 更新失败，继续使用旧版" + (current != null ? " " + current : ""));
+                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+                return false;
+            }
+            bool wasRunning = IsListening();
+            if (wasRunning)
+            {
+                Log("更新前先停止正在运行的 DSH…");
+                int pid = FindPid();
+                if (pid != 0) { RunTaskkill(pid, false); WaitClosed(5); }
+                if (IsListening()) { Log("无法停止 DSH，取消本次更新，下次启动时再试"); return false; }
+            }
+            string runtime = DshRuntimeDir();
+            string backup = runtime + "-old";
+            try
+            {
+                if (Directory.Exists(backup)) Directory.Delete(backup, true);
+                if (Directory.Exists(runtime)) Directory.Move(runtime, backup);
+                Directory.Move(staging, runtime);
+                if (Directory.Exists(backup)) Directory.Delete(backup, true);
+            }
+            catch (Exception ex)
+            {
+                Log("替换 DSH 目录失败：" + ex.Message + "，尝试恢复旧版");
+                try
+                {
+                    if (!Directory.Exists(runtime) && Directory.Exists(backup)) Directory.Move(backup, runtime);
+                }
+                catch { }
+                return false;
+            }
+            Log("DSH 已更新到 " + (InstalledDshVersion() ?? latest));
+            UpdateVersionLabel();
+            if (wasRunning) desiredRunning = true;
+            return true;
+        }
+
+        private void ManualUpdateCheck()
+        {
+            if (busy) return;
+            bool wasRunning = IsListening();
+            SetBusy("状态：检查更新中…");
+            bool updated = false;
+            try { updated = TryAutoUpdateDsh(true); }
+            finally { busy = false; RefreshStatus(); }
+            if (updated && wasRunning && !IsListening()) DoStart();
+        }
+
+        private void PeriodicUpdateCheck()
+        {
+            if (!setAutoUpdateDsh || busy) return;
+            if (nextUpdateCheck == DateTime.MinValue)
+            {
+                nextUpdateCheck = DateTime.Now.AddHours(6);
+                return;
+            }
+            if (DateTime.Now < nextUpdateCheck) return;
+            nextUpdateCheck = DateTime.Now.AddHours(6);
+            ManualUpdateCheck();
         }
 
         private LaunchSpec BuildLaunch()
@@ -936,6 +1137,7 @@ namespace DshLauncher
             SetBusy("状态：启动中…");
             try
             {
+                if (setAutoUpdateDsh) TryAutoUpdateDsh(false);
                 LaunchSpec spec = BuildLaunch();
                 if (spec == null && EnsureDsh()) spec = BuildLaunch();
                 if (spec == null)
@@ -1325,6 +1527,7 @@ namespace DshLauncher
                         setMinimizeToTray = Convert.ToInt32(k.GetValue("MinimizeToTray", 1)) == 1;
                         setAutoStartDsh = Convert.ToInt32(k.GetValue("AutoStartDsh", 1)) == 1;
                         setWatchdog = Convert.ToInt32(k.GetValue("Watchdog", 1)) == 1;
+                        setAutoUpdateDsh = Convert.ToInt32(k.GetValue("AutoUpdateDsh", 1)) == 1;
                     }
                 }
             }
@@ -1341,6 +1544,7 @@ namespace DshLauncher
                     k.SetValue("MinimizeToTray", setMinimizeToTray ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoStartDsh", setAutoStartDsh ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("Watchdog", setWatchdog ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("AutoUpdateDsh", setAutoUpdateDsh ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoStart", setAutoStart ? 1 : 0, RegistryValueKind.DWord);
                 }
             }
@@ -1382,6 +1586,12 @@ namespace DshLauncher
         {
             get { return setWatchdog; }
             set { setWatchdog = value; SaveSettings(); }
+        }
+
+        public bool SettingAutoUpdateDsh
+        {
+            get { return setAutoUpdateDsh; }
+            set { setAutoUpdateDsh = value; SaveSettings(); }
         }
 
         private void SetAutoStart(bool on)
@@ -1564,11 +1774,14 @@ namespace DshLauncher
             btnRestart.Enabled = false;
             btnStop.Enabled = false;
             btnOpen.Enabled = false;
+            if (btnUpdate != null) btnUpdate.Enabled = false;
         }
 
         private void RefreshStatus()
         {
             if (busy) return;
+            if (btnUpdate != null) btnUpdate.Enabled = true;
+            UpdateVersionLabel();
             bool up = IsListening();
             if (up)
             {
