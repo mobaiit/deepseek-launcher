@@ -12,7 +12,7 @@
 
 - 一键启动 / 重启 / 关闭 DSH Web，实时显示运行状态与 PID
 - 未安装 DSH 时自动安装：写死 `@deepseek-ai/dsh@latest`，先试 npmmirror 镜像源、失败自动换 npm 官方源，装到 `%LOCALAPPDATA%\DeepSeekLauncher\dsh-runtime`，之后启动直接用本地这份，不再联网拉包
-- 自动更新 DSH：启动时和每 6 小时检查 npm `latest` 版本，有新版先装到临时目录验证成功再替换，失败保留旧版；主界面显示当前 DSH 版本，也可点「检查更新」手动触发，更新后自动重启服务
+- 自动更新：启动时和每 6 小时检查 DSH（npm `latest`）与启动器自身（GitHub Release）的新版。DSH 先装到临时目录验证成功再替换，失败保留旧版，更新后自动重启服务；启动器下载新版 exe 替换自己并自动重启。主界面显示当前 DSH 版本，也可点「检查更新」手动触发，设置页可关闭
 - 启动就绪后自动抓取带 token 的登录地址，点击"打开界面"即可进入
 - 内嵌 DeepSeek 鲸鱼图标与 logo，无黑框、无外部脚本依赖
 - 一键导出 / 导入模型供应商配置（`cordis.patch.yml` 中的 `llm-*` 条目，可选是否包含 API 密钥）

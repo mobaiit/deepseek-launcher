@@ -24,6 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
+        private const string LauncherVersion = "1.1.0";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -55,6 +56,7 @@ namespace DshLauncher
         private bool setWatchdog = true;
         private bool setAutoUpdateDsh = true;
         private DateTime nextUpdateCheck = DateTime.MinValue;
+        private bool startupUpdateChecked = false;
         public bool ShowSettingsOnStart = false;
         public int StartPage = 0;
 
@@ -63,6 +65,7 @@ namespace DshLauncher
             port = p;
             startHidden = tray;
             currentUrl = "http://127.0.0.1:" + port;
+            try { string oldExe = Application.ExecutablePath + ".old"; if (File.Exists(oldExe)) File.Delete(oldExe); } catch { }
             LoadSettings();
             BuildUi();
             InitTray();
@@ -273,7 +276,7 @@ namespace DshLauncher
             y += 72;
             AddToggle(pageSettings, "DSH 掉线自动重启", "检测到 DSH 停止时自动重新启动（手动关闭不触发）", y, setWatchdog, delegate(bool v) { SettingWatchdog = v; });
             y += 72;
-            AddToggle(pageSettings, "自动更新 DSH", "启动时和每 6 小时检查新版，有新版自动更新并重启", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
+            AddToggle(pageSettings, "自动更新", "启动时和每 6 小时检查 DSH 与启动器新版，有新版自动更新", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
         }
 
         private void AddToggle(Panel page, string titleText, string desc, int y, bool initial, Action<bool> changed)
@@ -343,7 +346,7 @@ namespace DshLauncher
             card.Controls.Add(name);
 
             Label ver = new Label();
-            ver.Text = "版本 1.1.0";
+            ver.Text = "版本 " + LauncherVersion;
             ver.ForeColor = Color.Gray;
             ver.AutoSize = true;
             ver.Location = new Point(18, 52);
@@ -1007,13 +1010,107 @@ namespace DshLauncher
             return true;
         }
 
+
+        // 启动器自身更新：查 GitHub 最新 Release，有新版下载 exe 替换自己并重启。
+        // 返回 true 表示已开始重启（调用方不要再做别的事）。
+        private bool TrySelfUpdate(bool manual)
+        {
+            string latest = null;
+            string downloadUrl = null;
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/mobaiit/deepseek-launcher/releases/latest");
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                req.UserAgent = "DeepSeekLauncher";
+                req.Accept = "application/vnd.github+json";
+                using (WebResponse resp = req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string json = sr.ReadToEnd();
+                    Match tm = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
+                    if (tm.Success) latest = tm.Groups[1].Value;
+                    Match um = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+/DeepSeekLauncher\\.exe)\"");
+                    if (um.Success) downloadUrl = um.Groups[1].Value;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (manual) Log("检查启动器更新失败：" + ex.Message);
+                return false;
+            }
+            if (latest == null || downloadUrl == null) return false;
+            if (CompareSemver(latest, LauncherVersion) <= 0)
+            {
+                if (manual) Log("启动器已是最新版（" + LauncherVersion + "）");
+                return false;
+            }
+            Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "），开始自动更新…");
+            string exePath = Application.ExecutablePath;
+            string newPath = exePath + ".new";
+            string oldPath = exePath + ".old";
+            try
+            {
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "DeepSeekLauncher");
+                    wc.DownloadFile(downloadUrl, newPath);
+                }
+                FileInfo fi = new FileInfo(newPath);
+                if (!fi.Exists || fi.Length < 50000)
+                {
+                    Log("启动器更新包下载不完整，取消更新");
+                    try { File.Delete(newPath); } catch { }
+                    return false;
+                }
+                try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
+                File.Move(exePath, oldPath);
+                try
+                {
+                    File.Move(newPath, exePath);
+                }
+                catch
+                {
+                    try { File.Move(oldPath, exePath); } catch { }
+                    throw;
+                }
+                // 开机自启用的那份副本也同步更新
+                try
+                {
+                    string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher", "DeepSeekLauncher.exe");
+                    if (File.Exists(installed) && !string.Equals(installed, exePath, StringComparison.OrdinalIgnoreCase))
+                        File.Copy(exePath, installed, true);
+                }
+                catch { }
+                Log("启动器已更新到 " + latest + "，正在重启…");
+                ProcessStartInfo psi = new ProcessStartInfo(exePath, startHidden ? "--tray" : "");
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+                exiting = true;
+                if (trayIcon != null) trayIcon.Visible = false;
+                Close();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("启动器自动更新失败：" + ex.Message + "，继续使用当前版本");
+                try { if (File.Exists(newPath)) File.Delete(newPath); } catch { }
+                return false;
+            }
+        }
+
         private void ManualUpdateCheck()
         {
             if (busy) return;
             bool wasRunning = IsListening();
             SetBusy("状态：检查更新中…");
             bool updated = false;
-            try { updated = TryAutoUpdateDsh(true); }
+            try
+            {
+                if (TrySelfUpdate(true)) return;
+                updated = TryAutoUpdateDsh(true);
+            }
             finally { busy = false; RefreshStatus(); }
             if (updated && wasRunning && !IsListening()) DoStart();
         }
@@ -1021,9 +1118,11 @@ namespace DshLauncher
         private void PeriodicUpdateCheck()
         {
             if (!setAutoUpdateDsh || busy) return;
-            if (nextUpdateCheck == DateTime.MinValue)
+            if (!startupUpdateChecked)
             {
+                startupUpdateChecked = true;
                 nextUpdateCheck = DateTime.Now.AddHours(6);
+                ManualUpdateCheck();
                 return;
             }
             if (DateTime.Now < nextUpdateCheck) return;
