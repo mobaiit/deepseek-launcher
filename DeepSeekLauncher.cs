@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.3.0";
+        private const string LauncherVersion = "1.3.1";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -120,7 +120,7 @@ namespace DshLauncher
             ShowPage(0);
 
             btnStart.Click += delegate { DoStart(); };
-            btnUpdate.Click += delegate { ManualUpdateCheck(); };
+            btnUpdate.Click += delegate { ManualUpdateCheck(true); };
             btnExport.Click += delegate { ExportProviders(); };
             btnImport.Click += delegate { ImportProviders(); };
             btnRestart.Click += delegate { DoStop(); DoStart(); };
@@ -832,7 +832,8 @@ namespace DshLauncher
 
         private bool EnsureDsh()
         {
-            if (File.Exists(RuntimeBinJs())) return true;
+            if (FindBinJs() != null) return true;
+            if (FindInPath("dsh.cmd") != null) return true;
             string nodeExe = ResolveNodeExeForInstall();
             if (nodeExe == null)
             {
@@ -880,11 +881,52 @@ namespace DshLauncher
             return null;
         }
 
+        // 从某个 bin.js 路径读它所属包的版本号（...\\@deepseek-ai\\dsh\\lib\\bin.js）。
+        private string DshVersionAt(string binJs)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(binJs)) return null;
+                string pkgDir = Path.GetDirectoryName(Path.GetDirectoryName(binJs));
+                string pkg = Path.Combine(pkgDir, "package.json");
+                if (!File.Exists(pkg)) return null;
+                Match m = Regex.Match(File.ReadAllText(pkg), "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                if (m.Success) return m.Groups[1].Value;
+            }
+            catch { }
+            return null;
+        }
+
+        // 本机实际会用的那份 DSH 的版本：包括以前手动/全局装的旧版，
+        // 不只启动器自己目录里那份。都没有才返回 null。
+        private string EffectiveDshVersion()
+        {
+            string v = DshVersionAt(FindBinJs());
+            if (v != null) return v;
+            string cmd = FindInPath("dsh.cmd");
+            if (cmd != null)
+            {
+                string pkg = Path.Combine(Path.GetDirectoryName(cmd), "node_modules\\@deepseek-ai\\dsh\\package.json");
+                try
+                {
+                    if (File.Exists(pkg))
+                    {
+                        Match m = Regex.Match(File.ReadAllText(pkg), "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                        if (m.Success) return m.Groups[1].Value;
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
         private void UpdateVersionLabel()
         {
             if (lblVersion == null) return;
-            string v = InstalledDshVersion();
+            string managed = InstalledDshVersion();
+            string v = EffectiveDshVersion();
             string txt = "DSH 版本：" + (v ?? "未安装（启动时自动安装）");
+            if (v != null && managed == null) txt += "（本机已有）";
             if (availableDshVersion != null) txt += "（有新版 " + availableDshVersion + "）";
             if (availableLauncherVersion != null) txt += "  启动器有新版 " + availableLauncherVersion;
             if (lblVersion.Text != txt) lblVersion.Text = txt;
@@ -952,7 +994,13 @@ namespace DshLauncher
         // 更新失败保留旧版继续用。返回 true 表示已更新。
         private bool TryAutoUpdateDsh(bool manual)
         {
-            string current = InstalledDshVersion();
+            string installDir = Environment.GetEnvironmentVariable("DSH_INSTALL_DIR");
+            if (!string.IsNullOrEmpty(installDir) && File.Exists(Path.Combine(installDir, "lib\\bin.js")))
+            {
+                if (manual) Log("已设置 DSH_INSTALL_DIR，DSH 由该目录管理，跳过自动更新");
+                return false;
+            }
+            string current = EffectiveDshVersion();
             string latest = FetchLatestDshVersion();
             if (latest == null)
             {
@@ -961,7 +1009,9 @@ namespace DshLauncher
             }
             if (current != null && CompareSemver(latest, current) <= 0)
             {
+                availableDshVersion = null;
                 Log("DSH 已是最新版（" + current + "）");
+                UpdateVersionLabel();
                 return false;
             }
             if (current != null && !setAutoUpdateDsh && !manual)
@@ -1130,7 +1180,7 @@ namespace DshLauncher
             }
         }
 
-        private void ManualUpdateCheck()
+        private void ManualUpdateCheck(bool manual)
         {
             if (busy) return;
             bool wasRunning = IsListening();
@@ -1138,8 +1188,8 @@ namespace DshLauncher
             bool updated = false;
             try
             {
-                if (TrySelfUpdate(true)) return;
-                updated = TryAutoUpdateDsh(true);
+                if (TrySelfUpdate(manual)) return;
+                updated = TryAutoUpdateDsh(manual);
             }
             finally { busy = false; RefreshStatus(); }
             if (updated && wasRunning && !IsListening()) DoStart();
@@ -1152,12 +1202,12 @@ namespace DshLauncher
             {
                 startupUpdateChecked = true;
                 nextUpdateCheck = DateTime.Now.AddHours(6);
-                ManualUpdateCheck();
+                ManualUpdateCheck(false);
                 return;
             }
             if (DateTime.Now < nextUpdateCheck) return;
             nextUpdateCheck = DateTime.Now.AddHours(6);
-            ManualUpdateCheck();
+            ManualUpdateCheck(false);
         }
 
         private LaunchSpec BuildLaunch()
