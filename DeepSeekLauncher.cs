@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.3.4";
+        private const string LauncherVersion = "1.3.5";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -62,6 +62,7 @@ namespace DshLauncher
         private string rolledBackFromVersion = null;
         private string previousDshVersion = null;
         private Button btnRollback = null;
+        private string dshCheckOutcome = null;
         private DateTime nextUpdateCheck = DateTime.MinValue;
         private bool startupUpdateChecked = false;
         public bool ShowSettingsOnStart = false;
@@ -124,7 +125,6 @@ namespace DshLauncher
             ShowPage(0);
 
             btnStart.Click += delegate { DoStart(); };
-            btnUpdate.Click += delegate { ManualUpdateCheck(true); };
             btnExport.Click += delegate { ExportProviders(); };
             btnImport.Click += delegate { ImportProviders(); };
             btnRestart.Click += delegate { DoStop(); DoStart(); };
@@ -247,10 +247,9 @@ namespace DshLauncher
             btnOpen = MakePageButton(pageStatus, "打开界面", 16, 144);
             btnExport = MakePageButton(pageStatus, "导出配置", 150, 144);
             btnImport = MakePageButton(pageStatus, "导入配置", 284, 144);
-            btnUpdate = MakePageButton(pageStatus, "检查更新", 16, 182);
             lblVersion = new Label();
             lblVersion.AutoSize = true;
-            lblVersion.Location = new Point(150, 190);
+            lblVersion.Location = new Point(16, 190);
             lblVersion.ForeColor = Color.DimGray;
             lblVersion.Text = "DSH 版本：检测中…";
             pageStatus.Controls.Add(lblVersion);
@@ -276,20 +275,28 @@ namespace DshLauncher
 
             int y = 44;
             AddToggle(pageSettings, "开机自启动", "登录 Windows 后自动在后台启动（最小化到托盘）", y, setAutoStart, delegate(bool v) { SettingAutoStart = v; });
-            y += 62;
+            y += 58;
             AddToggle(pageSettings, "关闭窗口时最小化到托盘", "关闭主窗口时不退出，继续在托盘看护 DSH", y, setMinimizeToTray, delegate(bool v) { SettingMinimizeToTray = v; });
-            y += 62;
+            y += 58;
             AddToggle(pageSettings, "启动时自动启动 DSH", "启动器运行后自动启动 DSH Web 服务", y, setAutoStartDsh, delegate(bool v) { SettingAutoStartDsh = v; });
-            y += 62;
+            y += 58;
             AddToggle(pageSettings, "DSH 掉线自动重启", "检测到 DSH 停止时自动重新启动（手动关闭不触发）", y, setWatchdog, delegate(bool v) { SettingWatchdog = v; });
-            y += 62;
+            y += 58;
             AddToggle(pageSettings, "自动更新 DeepSeek Harness", "默认关闭，仅提示有新版；开启后检测到新版弹窗确认", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
-            y += 62;
+            y += 58;
             AddToggle(pageSettings, "自动更新启动器", "默认开启，静默更新；关闭后仅提示有新版", y, setAutoUpdateLauncher, delegate(bool v) { SettingAutoUpdateLauncher = v; });
 
+            btnUpdate = new Button();
+            btnUpdate.Text = "检查更新";
+            btnUpdate.Location = new Point(16, y + 58);
+            btnUpdate.Size = new Size(124, 28);
+            btnUpdate.Font = new Font("Microsoft YaHei UI", 9.5f);
+            btnUpdate.Click += delegate { ManualUpdateCheck(true); };
+            pageSettings.Controls.Add(btnUpdate);
+
             btnRollback = new Button();
-            btnRollback.Location = new Point(16, y + 62);
-            btnRollback.Size = new Size(402, 28);
+            btnRollback.Location = new Point(148, y + 58);
+            btnRollback.Size = new Size(270, 28);
             btnRollback.Font = new Font("Microsoft YaHei UI", 9.5f);
             btnRollback.Click += delegate { ManualRollbackDsh(); };
             pageSettings.Controls.Add(btnRollback);
@@ -303,12 +310,12 @@ namespace DshLauncher
             if (previousDshVersion != null && previousDshVersion != current)
             {
                 btnRollback.Enabled = true;
-                btnRollback.Text = "回退 DeepSeek Harness 到旧版（" + previousDshVersion + (BackupDshVersion() == previousDshVersion ? "，本地已有" : "，回退时重新下载") + "）";
+                btnRollback.Text = "回退 DSH 到旧版（" + previousDshVersion + (BackupDshVersion() == previousDshVersion ? "，本地已有" : "，需下载") + "）";
             }
             else
             {
                 btnRollback.Enabled = false;
-                btnRollback.Text = "回退 DeepSeek Harness 到旧版（暂无可回退的旧版）";
+                btnRollback.Text = "回退 DSH 到旧版（暂无）";
             }
         }
 
@@ -377,7 +384,7 @@ namespace DshLauncher
         {
             Panel card = new Panel();
             card.Location = new Point(16, y);
-            card.Size = new Size(402, 60);
+            card.Size = new Size(402, 54);
             card.BackColor = Color.White;
             card.Paint += delegate(object s, PaintEventArgs pe)
             {
@@ -1276,11 +1283,13 @@ namespace DshLauncher
             string latest = FetchLatestDshVersion();
             if (latest == null)
             {
+                dshCheckOutcome = "failed";
                 if (manual) Log("检查更新失败：连不上 npm 源");
                 return false;
             }
             if (current != null && CompareSemver(latest, current) <= 0)
             {
+                dshCheckOutcome = "latest";
                 availableDshVersion = null;
                 Log("DSH 已是最新版（" + current + "）");
                 UpdateVersionLabel();
@@ -1306,15 +1315,16 @@ namespace DshLauncher
                 }
                 return false;
             }
-            if (!manual && current != null)
+            dshCheckOutcome = "newer";
+            if (current != null)
             {
-                if (declinedDshVersion == latest) return false;
+                if (!manual && declinedDshVersion == latest) return false;
                 DialogResult r = MessageBox.Show(this,
-                    "检测到 DeepSeek Harness 新版 " + latest + "（当前 " + current + "）。\n\n选「是」立即更新" + (IsListening() ? "，服务会短暂重启" : "") + "；选「否」稍后更新，本次运行不再提示这个版本。",
+                    "检测到 DeepSeek Harness 新版 " + latest + "（当前 " + current + "）。\n\n选「是」立即更新" + (IsListening() ? "，服务会短暂重启" : "") + "；选「否」稍后更新" + (manual ? "。" : "，本次运行不再提示这个版本。"),
                     "DeepSeek Harness 有新版", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (r != DialogResult.Yes)
                 {
-                    declinedDshVersion = latest;
+                    if (!manual) declinedDshVersion = latest;
                     availableDshVersion = latest;
                     Log("已选择稍后更新 DSH " + latest + "，点「检查更新」可随时手动更新");
                     UpdateVersionLabel();
@@ -1378,12 +1388,11 @@ namespace DshLauncher
         }
 
 
-        // 启动器自身更新：查 GitHub 最新 Release，有新版下载 exe 替换自己并重启。
-        // 返回 true 表示已开始重启（调用方不要再做别的事）。
-        private bool TrySelfUpdate(bool manual)
+        // 查启动器最新版。返回 false 表示没查到（网络失败等）。
+        private bool FetchLauncherUpdate(out string latest, out string downloadUrl, bool manual)
         {
-            string latest = null;
-            string downloadUrl = null;
+            latest = null;
+            downloadUrl = null;
             try
             {
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
@@ -1407,25 +1416,14 @@ namespace DshLauncher
                 if (manual) Log("检查启动器更新失败：" + ex.Message);
                 return false;
             }
-            if (latest == null || downloadUrl == null) return false;
-            if (CompareSemver(latest, LauncherVersion) <= 0)
-            {
-                if (manual) Log("启动器已是最新版（" + LauncherVersion + "）");
-                return false;
-            }
-            if (!setAutoUpdateLauncher && !manual)
-            {
-                if (availableLauncherVersion != latest)
-                {
-                    availableLauncherVersion = latest;
-                    Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "），自动更新已关闭，点「检查更新」可手动更新");
-                    UpdateVersionLabel();
-                    try { if (trayIcon != null) trayIcon.ShowBalloonTip(3000, "DeepSeek 启动器", "有新版 " + latest + " 可用，点「检查更新」更新", ToolTipIcon.Info); } catch { }
-                }
-                return false;
-            }
+            return latest != null && downloadUrl != null;
+        }
+
+        // 下载新版 exe 替换自己并重启。返回 true 表示已开始重启。
+        private bool ApplyLauncherUpdate(string latest, string downloadUrl)
+        {
             availableLauncherVersion = null;
-            Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "），开始更新…");
+            Log("开始更新启动器到 " + latest + "…");
             string exePath = Application.ExecutablePath;
             string newPath = exePath + ".new";
             string oldPath = exePath + ".old";
@@ -1454,7 +1452,6 @@ namespace DshLauncher
                     try { File.Move(oldPath, exePath); } catch { }
                     throw;
                 }
-                // 开机自启用的那份副本也同步更新
                 try
                 {
                     string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher", "DeepSeekLauncher.exe");
@@ -1473,10 +1470,35 @@ namespace DshLauncher
             }
             catch (Exception ex)
             {
-                Log("启动器自动更新失败：" + ex.Message + "，继续使用当前版本");
+                Log("启动器更新失败：" + ex.Message + "，继续使用当前版本");
                 try { if (File.Exists(newPath)) File.Delete(newPath); } catch { }
                 return false;
             }
+        }
+
+        // 自动检查启动器更新：开关开启静默更新，关闭只提示。
+        private bool TrySelfUpdate(bool manual)
+        {
+            string latest, downloadUrl;
+            if (!FetchLauncherUpdate(out latest, out downloadUrl, manual)) return false;
+            if (CompareSemver(latest, LauncherVersion) <= 0)
+            {
+                if (manual) Log("启动器已是最新版（" + LauncherVersion + "）");
+                return false;
+            }
+            if (!setAutoUpdateLauncher && !manual)
+            {
+                if (availableLauncherVersion != latest)
+                {
+                    availableLauncherVersion = latest;
+                    Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "），自动更新已关闭，在设置里点「检查更新」可手动更新");
+                    UpdateVersionLabel();
+                    try { if (trayIcon != null) trayIcon.ShowBalloonTip(3000, "DeepSeek 启动器", "有新版 " + latest + " 可用，在设置里点「检查更新」更新", ToolTipIcon.Info); } catch { }
+                }
+                return false;
+            }
+            Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "）");
+            return ApplyLauncherUpdate(latest, downloadUrl);
         }
 
         private void ManualUpdateCheck(bool manual)
@@ -1487,8 +1509,41 @@ namespace DshLauncher
             bool updated = false;
             try
             {
-                if (TrySelfUpdate(manual)) return;
-                updated = TryAutoUpdateDsh(manual);
+                if (!manual)
+                {
+                    if (TrySelfUpdate(false)) return;
+                    updated = TryAutoUpdateDsh(false);
+                }
+                else
+                {
+                    // 手动检查：启动器和 Harness 分开弹窗确认，互不影响。
+                    bool launcherNewer = false;
+                    string latest, downloadUrl;
+                    if (FetchLauncherUpdate(out latest, out downloadUrl, true))
+                    {
+                        if (CompareSemver(latest, LauncherVersion) > 0)
+                        {
+                            launcherNewer = true;
+                            DialogResult r = MessageBox.Show(this,
+                                "检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "）。\n\n选「是」立即更新，启动器会重启（DSH 服务不受影响）；选「否」稍后更新，继续检查 DeepSeek Harness。",
+                                "启动器有新版", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                            if (r == DialogResult.Yes)
+                            {
+                                if (ApplyLauncherUpdate(latest, downloadUrl)) return;
+                            }
+                            else Log("已选择稍后更新启动器 " + latest);
+                        }
+                        else Log("启动器已是最新版（" + LauncherVersion + "）");
+                    }
+                    dshCheckOutcome = null;
+                    updated = TryAutoUpdateDsh(true);
+                    if (!launcherNewer && dshCheckOutcome == "latest")
+                    {
+                        MessageBox.Show(this,
+                            "启动器（" + LauncherVersion + "）和 DeepSeek Harness（" + (EffectiveDshVersion() ?? "未安装") + "）都是最新版。",
+                            "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                }
             }
             finally { busy = false; RefreshStatus(); }
             if (updated && wasRunning && !IsListening()) DoStart();
