@@ -1152,7 +1152,7 @@ namespace DshLauncher
             string pending = PendingDshVersion();
             if (pending != null && (v == null || CompareSemver(pending, v) > 0)) txt += "（新版 " + pending + " 已下载，下次启动时应用）";
             else if (availableDshVersion != null) txt += "（有新版 " + availableDshVersion + "）";
-            if (availableLauncherVersion != null) txt += "  启动器有新版 " + availableLauncherVersion;
+            if (availableLauncherVersion != null) txt += "  启动器可更新到 " + availableLauncherVersion;
             if (lblVersion.Text != txt) lblVersion.Text = txt;
         }
 
@@ -1582,7 +1582,7 @@ namespace DshLauncher
         {
             string latest, downloadUrl;
             if (!FetchLauncherUpdate(out latest, out downloadUrl, manual)) return false;
-            if (CompareSemver(latest, LauncherVersion) <= 0)
+            if (CompareSemver(latest, LauncherVersion) == 0)
             {
                 if (manual) Log("启动器已是最新版（" + LauncherVersion + "）");
                 return false;
@@ -1592,13 +1592,13 @@ namespace DshLauncher
                 if (availableLauncherVersion != latest)
                 {
                     availableLauncherVersion = latest;
-                    Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "），自动更新已关闭，在设置里点「检查更新」可手动更新");
+                    Log("检测到启动器版本 " + latest + "（当前 " + LauncherVersion + "），自动更新已关闭，在设置里点「检查更新」可手动更新");
                     UpdateVersionLabel();
-                    try { if (trayIcon != null) trayIcon.ShowBalloonTip(3000, "DeepSeek 启动器", "有新版 " + latest + " 可用，在设置里点「检查更新」更新", ToolTipIcon.Info); } catch { }
+                    try { if (trayIcon != null) trayIcon.ShowBalloonTip(3000, "DeepSeek 启动器", "版本 " + latest + " 可用，在设置里点「检查更新」更新", ToolTipIcon.Info); } catch { }
                 }
                 return false;
             }
-            Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "）");
+            Log("检测到启动器版本 " + latest + "（当前 " + LauncherVersion + "）");
             return ApplyLauncherUpdate(latest, downloadUrl);
         }
 
@@ -1622,11 +1622,11 @@ namespace DshLauncher
                     string latest, downloadUrl;
                     if (FetchLauncherUpdate(out latest, out downloadUrl, true))
                     {
-                        if (CompareSemver(latest, LauncherVersion) > 0)
+                        if (CompareSemver(latest, LauncherVersion) != 0)
                         {
                             launcherNewer = true;
-                            bool yes = ConfirmUpdate("启动器有新版",
-                                "检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "）。立即更新后启动器会重启，DSH 服务不受影响；取消则继续检查 DeepSeek Harness。");
+                            bool yes = ConfirmUpdate("启动器更新",
+                                "检测到启动器版本 " + latest + "（当前 " + LauncherVersion + "）。立即更新后启动器会重启，DSH 服务不受影响；取消则继续检查 DeepSeek Harness。");
                             if (yes)
                             {
                                 if (ApplyLauncherUpdate(latest, downloadUrl)) return;
