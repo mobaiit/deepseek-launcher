@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.3.7";
+        private const string LauncherVersion = "1.3.8";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -309,8 +309,8 @@ namespace DshLauncher
             string current = EffectiveDshVersion();
             btnRollback.Enabled = current != null;
             btnRollback.Text = current == null
-                ? "回退 DSH 到旧版（未安装）"
-                : "回退 DSH 到旧版（选择版本）";
+                ? "安装 DSH 指定版本（未安装）"
+                : "安装 DSH 指定版本";
         }
 
         // 从 npm 拉全部历史版本，新到旧排序。拉不到返回空列表。
@@ -330,6 +330,41 @@ namespace DshLauncher
             return versions;
         }
 
+        // 更新确认弹窗：立即更新 / 取消。取消表示本次检查不更新。
+        private bool ConfirmUpdate(string title, string message)
+        {
+            using (Form dlg = new Form())
+            {
+                dlg.Text = title;
+                dlg.Size = new Size(380, 190);
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.Font = new Font("Microsoft YaHei UI", 10f);
+                Label tip = new Label();
+                tip.Text = message;
+                tip.Location = new Point(16, 14);
+                tip.Size = new Size(332, 84);
+                dlg.Controls.Add(tip);
+                Button ok = new Button();
+                ok.Text = "立即更新";
+                ok.Location = new Point(16, 108);
+                ok.Size = new Size(160, 34);
+                ok.DialogResult = DialogResult.OK;
+                dlg.Controls.Add(ok);
+                Button cancel = new Button();
+                cancel.Text = "取消";
+                cancel.Location = new Point(188, 108);
+                cancel.Size = new Size(160, 34);
+                cancel.DialogResult = DialogResult.Cancel;
+                dlg.Controls.Add(cancel);
+                dlg.AcceptButton = ok;
+                dlg.CancelButton = cancel;
+                return dlg.ShowDialog(this) == DialogResult.OK;
+            }
+        }
+
         // 版本选择弹窗，返回选中的版本号，取消返回 null。
         private string PickDshVersion(string current)
         {
@@ -341,7 +376,7 @@ namespace DshLauncher
             }
             using (Form dlg = new Form())
             {
-                dlg.Text = "回退 DeepSeek Harness";
+                dlg.Text = "安装 DSH 指定版本";
                 dlg.Size = new Size(340, 420);
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -349,7 +384,7 @@ namespace DshLauncher
                 dlg.MinimizeBox = false;
                 dlg.Font = new Font("Microsoft YaHei UI", 10f);
                 Label tip = new Label();
-                tip.Text = "选择要回退到的版本（当前 " + current + "）：";
+                tip.Text = "选择要安装的版本（当前 " + current + "）：";
                 tip.AutoSize = true;
                 tip.Location = new Point(16, 14);
                 dlg.Controls.Add(tip);
@@ -378,7 +413,7 @@ namespace DshLauncher
                 if (preselect >= 0) list.SelectedIndex = preselect;
                 dlg.Controls.Add(list);
                 Button ok = new Button();
-                ok.Text = "回退到选中版本";
+                ok.Text = "安装选中版本";
                 ok.Location = new Point(16, 342);
                 ok.Size = new Size(140, 32);
                 ok.DialogResult = DialogResult.OK;
@@ -410,15 +445,15 @@ namespace DshLauncher
             if (target == null) return;
             if (target == current)
             {
-                MessageBox.Show(this, "选中的就是当前版本 " + current + "，不用回退。", "回退 DeepSeek Harness", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "选中的就是当前版本 " + current + "，不用重新安装。", "安装 DSH 指定版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             bool localBackup = BackupDshVersion() == target;
             DialogResult r = MessageBox.Show(this,
-                "确定把 DeepSeek Harness 从 " + current + " 回退到 " + target + " 吗？\n\n" + (localBackup
+                "确定把 DeepSeek Harness 从 " + current + " 切换到 " + target + " 吗？\n\n" + (localBackup
                     ? "本地还留着旧版，直接换上" + (IsListening() ? "，服务会短暂重启" : "") + "。"
                     : "旧版会重新下载（需要联网，约几分钟），下载期间服务不受影响；下载好后" + (IsListening() ? "服务会短暂重启" : "直接换上") + "。") + "之后还能在设置里再换回来。",
-                "回退 DeepSeek Harness", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                "安装 DSH 指定版本", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes) return;
             if (!localBackup)
             {
@@ -432,7 +467,7 @@ namespace DshLauncher
                 finally { busy = false; RefreshStatus(); }
                 if (!downloaded)
                 {
-                    Log("旧版下载失败，回退取消，继续使用 " + current);
+                    Log("下载失败，安装取消，继续使用 " + current);
                     ShowError("旧版下载失败，请检查网络后重试。");
                     return;
                 }
@@ -441,7 +476,7 @@ namespace DshLauncher
             if (wasRunning)
             {
                 DoStop();
-                if (IsListening()) { Log("无法停止 DSH，回退取消，新版已下载好，下次启动时应用"); return; }
+                if (IsListening()) { Log("无法停止 DSH，安装取消，新版已下载好，下次启动时应用"); return; }
             }
             if (localBackup)
             {
@@ -451,7 +486,7 @@ namespace DshLauncher
                     if (Directory.Exists(runtime)) Directory.Delete(runtime, true);
                     Directory.Move(BackupDir(), runtime);
                 }
-                catch (Exception ex) { Log("回退失败：" + ex.Message); return; }
+                catch (Exception ex) { Log("安装失败：" + ex.Message); return; }
             }
             else if (!SwapInStaging()) return;
             rolledBackFromVersion = CompareSemver(target, current) < 0 ? current : null;
@@ -1260,7 +1295,7 @@ namespace DshLauncher
             previousDshVersion = current;
             rolledBackFromVersion = null;
             SaveSettings();
-            Log("DSH 已更新到 " + (InstalledDshVersion() ?? pending) + "，旧版保留到新版确认可启动，也可在设置里手动回退");
+            Log("DSH 已更新到 " + (InstalledDshVersion() ?? pending) + "，旧版保留到新版确认可启动，也可在设置里安装指定版本");
             UpdateVersionLabel();
             RefreshRollbackButton();
             return true;
@@ -1384,7 +1419,7 @@ namespace DshLauncher
                 if (availableDshVersion != latest)
                 {
                     availableDshVersion = latest;
-                    Log("DSH " + latest + " 是你手动回退掉的版本，自动更新跳过，点「检查更新」可手动更新");
+                    Log("DSH " + latest + " 是你手动切走的版本，自动更新跳过，点「检查更新」可手动更新");
                     UpdateVersionLabel();
                 }
                 return false;
@@ -1393,14 +1428,13 @@ namespace DshLauncher
             if (current != null)
             {
                 if (!manual && declinedDshVersion == latest) return false;
-                DialogResult r = MessageBox.Show(this,
-                    "检测到 DeepSeek Harness 新版 " + latest + "（当前 " + current + "）。\n\n选「是」立即更新" + (IsListening() ? "，服务会短暂重启" : "") + "；选「否」稍后更新" + (manual ? "。" : "，本次运行不再提示这个版本。"),
-                    "DeepSeek Harness 有新版", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (r != DialogResult.Yes)
+                bool yes = ConfirmUpdate("DeepSeek Harness 有新版",
+                    "检测到 DeepSeek Harness 新版 " + latest + "（当前 " + current + "）。" + (IsListening() ? "立即更新会让服务短暂重启。" : "") + (manual ? "" : "取消后本次运行不再提示这个版本。"));
+                if (!yes)
                 {
                     if (!manual) declinedDshVersion = latest;
                     availableDshVersion = latest;
-                    Log("已选择稍后更新 DSH " + latest + "，点「检查更新」可随时手动更新");
+                    Log("已取消本次更新 DSH " + latest + "，点「检查更新」可随时手动更新");
                     UpdateVersionLabel();
                     return false;
                 }
@@ -1454,7 +1488,7 @@ namespace DshLauncher
             rolledBackFromVersion = null;
             declinedDshVersion = null;
             SaveSettings();
-            Log("DSH 已更新到 " + (InstalledDshVersion() ?? latest) + "，旧版保留到新版确认可启动，也可在设置里手动回退");
+            Log("DSH 已更新到 " + (InstalledDshVersion() ?? latest) + "，旧版保留到新版确认可启动，也可在设置里安装指定版本");
             UpdateVersionLabel();
             RefreshRollbackButton();
             if (wasRunning) desiredRunning = true;
@@ -1588,14 +1622,13 @@ namespace DshLauncher
                         if (CompareSemver(latest, LauncherVersion) > 0)
                         {
                             launcherNewer = true;
-                            DialogResult r = MessageBox.Show(this,
-                                "检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "）。\n\n选「是」立即更新，启动器会重启（DSH 服务不受影响）；选「否」稍后更新，继续检查 DeepSeek Harness。",
-                                "启动器有新版", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                            if (r == DialogResult.Yes)
+                            bool yes = ConfirmUpdate("启动器有新版",
+                                "检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "）。立即更新后启动器会重启，DSH 服务不受影响；取消则继续检查 DeepSeek Harness。");
+                            if (yes)
                             {
                                 if (ApplyLauncherUpdate(latest, downloadUrl)) return;
                             }
-                            else Log("已选择稍后更新启动器 " + latest);
+                            else Log("已取消本次更新启动器 " + latest);
                         }
                         else Log("启动器已是最新版（" + LauncherVersion + "）");
                     }
