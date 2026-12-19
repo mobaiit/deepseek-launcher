@@ -1008,6 +1008,9 @@ namespace DshLauncher
 
         private bool TryInstallDshTo(string nodeExe, string registry, string runtime, string versionSpec = "latest")
         {
+            // 日志里写清装的是哪个版本：latest 先查出具体版本号再装。
+            string displayVersion = versionSpec == "latest" ? (FetchLatestDshVersion() ?? "latest") : versionSpec;
+            Log("开始安装 DSH " + displayVersion + "（源：" + registry + "）…");
             try { Directory.CreateDirectory(runtime); }
             catch (Exception ex) { Log("创建安装目录失败：" + ex.Message); return false; }
             string pkgJson = Path.Combine(runtime, "package.json");
@@ -1072,7 +1075,7 @@ namespace DshLauncher
                         if (elapsed - lastHeartbeat >= 20)
                         {
                             lastHeartbeat = elapsed;
-                            Log("正在安装 DSH，已等待 " + (int)elapsed + " 秒，首次安装需要几分钟…");
+                            Log("正在安装 DSH " + displayVersion + "，已等待 " + (int)elapsed + " 秒，首次安装需要几分钟…");
                         }
                         Thread.Sleep(200);
                     }
@@ -1080,7 +1083,7 @@ namespace DshLauncher
                     if (timedOut) return false;
                     if (p.ExitCode != 0)
                     {
-                        Log("npm 安装失败（退出码 " + p.ExitCode + "，源：" + registry + "）");
+                        Log("DSH " + displayVersion + " 安装失败（退出码 " + p.ExitCode + "，源：" + registry + "）");
                         return false;
                     }
                 }
@@ -1096,6 +1099,7 @@ namespace DshLauncher
                 Log("npm 报告成功，但没找到 " + binJs);
                 return false;
             }
+            Log("DSH " + (DshVersionAt(binJs) ?? displayVersion) + " 安装完成");
             return true;
         }
 
@@ -1117,7 +1121,7 @@ namespace DshLauncher
                 CleanRuntimeInstall();
                 if (TryInstallDsh(nodeExe, registries[i]))
                 {
-                    Log("DSH 已自动安装到 " + DshRuntimeDir());
+                    Log("DSH " + (InstalledDshVersion() ?? "") + " 已自动安装到 " + DshRuntimeDir());
                     return true;
                 }
                 if (i + 1 < registries.Count) Log("该源安装失败，换下一个源重试…");
