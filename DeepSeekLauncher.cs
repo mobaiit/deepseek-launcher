@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.0";
+        private const string LauncherVersion = "1.0.1";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -1733,6 +1733,12 @@ namespace DshLauncher
 
         private void PumpLog()
         {
+            PumpLog(false);
+        }
+
+        // flush=true 时连最后一行没换行结尾的内容也输出，启动失败看报错用。
+        private void PumpLog(bool flush)
+        {
             if (string.IsNullOrEmpty(dshLogPath)) return;
             try
             {
@@ -1746,9 +1752,10 @@ namespace DshLauncher
                     byte[] buf = new byte[(int)len];
                     int read = fs.Read(buf, 0, (int)len);
                     int lastNl = Array.LastIndexOf(buf, (byte)10, read - 1);
-                    if (lastNl < 0) return;
-                    string chunk = Encoding.UTF8.GetString(buf, 0, lastNl + 1);
-                    logOffset += lastNl + 1;
+                    if (lastNl < 0 && !flush) return;
+                    int take = flush ? read : lastNl + 1;
+                    string chunk = Encoding.UTF8.GetString(buf, 0, take);
+                    logOffset += take;
                     string[] lines = chunk.Split(new char[] { '\n' });
                     foreach (string raw in lines)
                     {
@@ -1759,6 +1766,17 @@ namespace DshLauncher
                         Log(line);
                     }
                 }
+            }
+            catch { }
+        }
+
+        // 杀掉启动器拉起的整棵进程树（cmd 外壳 + 里面的 node），不留残留。
+        private void KillServerTree()
+        {
+            try
+            {
+                if (serverProc != null && !serverProc.HasExited)
+                    RunTaskkill(serverProc.Id, false);
             }
             catch { }
         }
@@ -1794,7 +1812,7 @@ namespace DshLauncher
                         if (attempt > 1)
                         {
                             Log("启动失败，2 秒后重试（第 " + attempt + " 次）…");
-                            try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch { }
+                            KillServerTree();
                             Thread.Sleep(2000);
                         }
                         ok = TryStartOnce(spec);
@@ -1812,9 +1830,10 @@ namespace DshLauncher
                 }
                 else
                 {
-                    PumpLog();
-                    Log("启动失败（端口未监听），请查看上面的日志");
-                    ShowError("启动失败：端口未监听，请查看日志。");
+                    PumpLog(true);
+                    KillServerTree();
+                    Log("启动失败（端口未监听），DSH 日志文件：" + dshLogPath);
+                    ShowError("启动失败：端口未监听，原因看日志最后几行。");
                 }
             }
             finally
@@ -1874,7 +1893,18 @@ namespace DshLauncher
             if (!IsListening())
             {
                 Thread.Sleep(500);
-                PumpLog();
+                PumpLog(true);
+                if (exitedNow)
+                {
+                    int code = -1;
+                    try { code = serverProc.ExitCode; } catch { }
+                    Log("DSH 进程已退出（退出码 " + code + "），上面是它的输出");
+                }
+                else
+                {
+                    Log("DSH 进程还在但端口未监听，清理后重试");
+                    KillServerTree();
+                }
                 return false;
             }
             sw.Restart();
