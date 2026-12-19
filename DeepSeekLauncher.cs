@@ -1011,6 +1011,7 @@ namespace DshLauncher
             // 日志里写清装的是哪个版本：latest 先查出具体版本号再装。
             string displayVersion = versionSpec == "latest" ? (FetchLatestDshVersion() ?? "latest") : versionSpec;
             Log("开始安装 DSH " + displayVersion + "（源：" + registry + "）…");
+            SetStatus("状态：正在安装 DSH " + displayVersion + "…");
             try { Directory.CreateDirectory(runtime); }
             catch (Exception ex) { Log("创建安装目录失败：" + ex.Message); return false; }
             string pkgJson = Path.Combine(runtime, "package.json");
@@ -1076,6 +1077,7 @@ namespace DshLauncher
                         {
                             lastHeartbeat = elapsed;
                             Log("正在安装 DSH " + displayVersion + "，已等待 " + (int)elapsed + " 秒，首次安装需要几分钟…");
+                            SetStatus("状态：正在安装 DSH " + displayVersion + "（已等待 " + (int)elapsed + " 秒）…");
                         }
                         Thread.Sleep(200);
                     }
@@ -1613,6 +1615,7 @@ namespace DshLauncher
         {
             availableLauncherVersion = null;
             Log("开始更新启动器到 " + latest + "…");
+            SetStatus("状态：正在更新启动器到 " + latest + "…");
             string exePath = Application.ExecutablePath;
             string newPath = exePath + ".new";
             string oldPath = exePath + ".old";
@@ -2553,6 +2556,14 @@ namespace DshLauncher
             }
             busy = false;
             RefreshStatus();
+        }
+
+        // 忙碌期间更新状态文字，让状态和实际在做的事一致（检查/安装/更新分开显示）。
+        private void SetStatus(string text)
+        {
+            if (!busy) return;
+            lblStatus.Text = text;
+            lblStatus.ForeColor = Color.FromArgb(0, 100, 200);
         }
 
         private void SetBusy(string text)
