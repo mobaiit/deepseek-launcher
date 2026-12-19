@@ -918,7 +918,7 @@ namespace DshLauncher
                     string[] lines = chunk.Split(new char[] { '\n' });
                     foreach (string raw in lines)
                     {
-                        string line = raw.TrimEnd('\r');
+                        string line = raw.TrimEnd(new char[] { '\r' });
                         if (line.Length == 0) continue;
                         if (capturedUrl == null && line.StartsWith("dsh web: http"))
                             capturedUrl = line.Substring("dsh web: ".Length).Trim();
@@ -1069,12 +1069,12 @@ namespace DshLauncher
             {
                 if (line.StartsWith("- "))
                 {
-                    if (cur != null) entries.Add(cur.ToString().TrimEnd('\n'));
+                    if (cur != null) entries.Add(cur.ToString().TrimEnd(new char[] { '\n' }));
                     cur = new StringBuilder();
                 }
                 if (cur != null) { cur.Append(line); cur.Append('\n'); }
             }
-            if (cur != null) entries.Add(cur.ToString().TrimEnd('\n'));
+            if (cur != null) entries.Add(cur.ToString().TrimEnd(new char[] { '\n' }));
             return entries;
         }
 
