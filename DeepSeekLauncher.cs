@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.3.9";
+        private const string LauncherVersion = "1.0.0";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
