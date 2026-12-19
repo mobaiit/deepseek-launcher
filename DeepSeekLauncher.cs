@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -24,7 +25,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.1";
+        private const string LauncherVersion = "1.0.0";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -835,15 +836,41 @@ namespace DshLauncher
             return best;
         }
 
+        private string resolvedNodeExe;
+
+        // 启动也要查 Node 版本：DSH 的入口用了 import.meta.main，旧版 Node 上
+        // 条件为假，进程直接以退出码 0 结束且没有任何输出，看起来像没启动。
+        // 版本不够就改用便携版，没有便携版弹窗询问下载。
         private string ResolveNodeExeForLaunch()
         {
-            string exe = Environment.GetEnvironmentVariable("DSH_NODE_EXECUTABLE");
-            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) exe = FindInPath("node.exe");
-            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) exe = FindInstalledNodeExe();
-            if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+            if (resolvedNodeExe != null && File.Exists(resolvedNodeExe)) return resolvedNodeExe;
+            List<string> candidates = new List<string>();
+            string env = Environment.GetEnvironmentVariable("DSH_NODE_EXECUTABLE");
+            if (!string.IsNullOrEmpty(env)) candidates.Add(env);
+            string inPath = FindInPath("node.exe");
+            if (inPath != null) candidates.Add(inPath);
+            string portable = FindInstalledNodeExe();
+            if (portable != null) candidates.Add(portable);
+            foreach (string exe in candidates)
             {
-                PrependPath(Path.GetDirectoryName(exe));
-                return exe;
+                if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) continue;
+                string ver = GetNodeVersion(exe);
+                if (IsNodeVersionOk(ver))
+                {
+                    PrependPath(Path.GetDirectoryName(exe));
+                    Log("使用 Node.js " + ver + "（" + exe + "）");
+                    resolvedNodeExe = exe;
+                    return exe;
+                }
+                Log("本机 Node.js 版本不够（" + (ver ?? "未知") + "，DSH 需要 24.22.3+ 的 24.x 或 26.13.1+），改用便携版");
+            }
+            if (!EnsureNode()) return null;
+            string downloaded = FindInstalledNodeExe();
+            if (downloaded != null && File.Exists(downloaded) && IsNodeVersionOk(GetNodeVersion(downloaded)))
+            {
+                PrependPath(Path.GetDirectoryName(downloaded));
+                resolvedNodeExe = downloaded;
+                return downloaded;
             }
             return null;
         }
@@ -1499,18 +1526,75 @@ namespace DshLauncher
         }
 
 
+        private string ownSha256;
+
+        // 本机 exe 的 sha256，算一次缓存。同版本号附件被替换时靠它发现更新。
+        private string OwnSha256()
+        {
+            if (ownSha256 != null) return ownSha256;
+            try
+            {
+                using (SHA256 sha = SHA256.Create())
+                using (FileStream fs = File.OpenRead(Application.ExecutablePath))
+                {
+                    byte[] h = sha.ComputeHash(fs);
+                    StringBuilder sb = new StringBuilder();
+                    foreach (byte b in h) sb.Append(b.ToString("x2"));
+                    ownSha256 = sb.ToString();
+                }
+            }
+            catch { ownSha256 = ""; }
+            return ownSha256;
+        }
+
+        private static string FileSha256(string path)
+        {
+            try
+            {
+                using (SHA256 sha = SHA256.Create())
+                using (FileStream fs = File.OpenRead(path))
+                {
+                    byte[] h = sha.ComputeHash(fs);
+                    StringBuilder sb = new StringBuilder();
+                    foreach (byte b in h) sb.Append(b.ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return null; }
+        }
+
+        // 版本号不同，或同版本号但线上附件 sha 与本机不同，都算有更新。
+        private bool LauncherUpdateAvailable(string latest, string remoteSha)
+        {
+            if (CompareSemver(latest, LauncherVersion) != 0) return true;
+            if (string.IsNullOrEmpty(remoteSha)) return false;
+            string own = OwnSha256();
+            return own.Length > 0 && !string.Equals(own, remoteSha, StringComparison.OrdinalIgnoreCase);
+        }
+
         // 查启动器最新版。返回 false 表示没查到（网络失败等）。
-        private bool FetchLauncherUpdate(out string latest, out string downloadUrl, bool manual)
+        private bool FetchLauncherUpdate(out string latest, out string downloadUrl, out string remoteSha, bool manual)
         {
             latest = null;
             downloadUrl = null;
+            remoteSha = null;
             try
             {
                 string json = HttpGet("https://api.github.com/repos/mobaiit/deepseek-launcher/releases/latest", "application/vnd.github+json", 8000);
                 Match tm = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
                 if (tm.Success) latest = tm.Groups[1].Value;
-                Match um = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+/DeepSeekLauncher\\.exe)\"");
-                if (um.Success) downloadUrl = um.Groups[1].Value;
+                // exe 附件的 digest 和下载地址在同一个 asset 对象里，digest 在前。
+                Match dm = Regex.Match(json, "\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]{64})\"[\\s\\S]{0,600}?\"browser_download_url\"\\s*:\\s*\"([^\"]+/DeepSeekLauncher\\.exe)\"");
+                if (dm.Success)
+                {
+                    remoteSha = dm.Groups[1].Value.ToLowerInvariant();
+                    downloadUrl = dm.Groups[2].Value;
+                }
+                else
+                {
+                    Match um = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+/DeepSeekLauncher\\.exe)\"");
+                    if (um.Success) downloadUrl = um.Groups[1].Value;
+                }
             }
             catch (Exception ex)
             {
@@ -1521,7 +1605,7 @@ namespace DshLauncher
         }
 
         // 下载新版 exe 替换自己并重启。返回 true 表示已开始重启。
-        private bool ApplyLauncherUpdate(string latest, string downloadUrl)
+        private bool ApplyLauncherUpdate(string latest, string downloadUrl, string remoteSha)
         {
             availableLauncherVersion = null;
             Log("开始更新启动器到 " + latest + "…");
@@ -1541,6 +1625,16 @@ namespace DshLauncher
                     Log("启动器更新包下载不完整，取消更新");
                     try { File.Delete(newPath); } catch { }
                     return false;
+                }
+                if (!string.IsNullOrEmpty(remoteSha))
+                {
+                    string got = FileSha256(newPath);
+                    if (!string.Equals(got, remoteSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Log("启动器更新包 sha256 校验不一致，取消更新");
+                        try { File.Delete(newPath); } catch { }
+                        return false;
+                    }
                 }
                 try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
                 File.Move(exePath, oldPath);
@@ -1580,18 +1674,19 @@ namespace DshLauncher
         // 自动检查启动器更新：开关开启静默更新，关闭只提示。
         private bool TrySelfUpdate(bool manual)
         {
-            string latest, downloadUrl;
-            if (!FetchLauncherUpdate(out latest, out downloadUrl, manual)) return false;
-            if (CompareSemver(latest, LauncherVersion) == 0)
+            string latest, downloadUrl, remoteSha;
+            if (!FetchLauncherUpdate(out latest, out downloadUrl, out remoteSha, manual)) return false;
+            if (!LauncherUpdateAvailable(latest, remoteSha))
             {
                 if (manual) Log("启动器已是最新版（" + LauncherVersion + "）");
                 return false;
             }
             if (!setAutoUpdateLauncher && !manual)
             {
-                if (availableLauncherVersion != latest)
+                string availKey = latest + ":" + (remoteSha ?? "");
+                if (availableLauncherVersion != availKey)
                 {
-                    availableLauncherVersion = latest;
+                    availableLauncherVersion = availKey;
                     Log("检测到启动器版本 " + latest + "（当前 " + LauncherVersion + "），自动更新已关闭，在设置里点「检查更新」可手动更新");
                     UpdateVersionLabel();
                     try { if (trayIcon != null) trayIcon.ShowBalloonTip(3000, "DeepSeek 启动器", "版本 " + latest + " 可用，在设置里点「检查更新」更新", ToolTipIcon.Info); } catch { }
@@ -1599,7 +1694,7 @@ namespace DshLauncher
                 return false;
             }
             Log("检测到启动器版本 " + latest + "（当前 " + LauncherVersion + "）");
-            return ApplyLauncherUpdate(latest, downloadUrl);
+            return ApplyLauncherUpdate(latest, downloadUrl, remoteSha);
         }
 
         private void ManualUpdateCheck(bool manual)
@@ -1619,17 +1714,21 @@ namespace DshLauncher
                 {
                     // 手动检查：启动器和 Harness 分开弹窗确认，互不影响。
                     bool launcherNewer = false;
-                    string latest, downloadUrl;
-                    if (FetchLauncherUpdate(out latest, out downloadUrl, true))
+                    string latest, downloadUrl, remoteSha;
+                    if (FetchLauncherUpdate(out latest, out downloadUrl, out remoteSha, true))
                     {
-                        if (CompareSemver(latest, LauncherVersion) != 0)
+                        if (LauncherUpdateAvailable(latest, remoteSha))
                         {
                             launcherNewer = true;
+                            bool sameVer = CompareSemver(latest, LauncherVersion) == 0;
                             bool yes = ConfirmUpdate("启动器更新",
-                                "检测到启动器版本 " + latest + "（当前 " + LauncherVersion + "）。立即更新后启动器会重启，DSH 服务不受影响；取消则继续检查 DeepSeek Harness。");
+                                (sameVer
+                                    ? "启动器 " + latest + " 的附件已更新（同版本号，内容有变化）。"
+                                    : "检测到启动器版本 " + latest + "（当前 " + LauncherVersion + "）。")
+                                + "立即更新后启动器会重启，DSH 服务不受影响；取消则继续检查 DeepSeek Harness。");
                             if (yes)
                             {
-                                if (ApplyLauncherUpdate(latest, downloadUrl)) return;
+                                if (ApplyLauncherUpdate(latest, downloadUrl, remoteSha)) return;
                             }
                             else Log("已取消本次更新启动器 " + latest);
                         }
@@ -1676,6 +1775,7 @@ namespace DshLauncher
                 spec.WorkingDirectory = WorkspaceDir();
                 return spec;
             }
+            if (string.IsNullOrEmpty(nodeExe)) return null;
             string dshCmd = FindInPath("dsh.cmd");
             if (dshCmd != null)
             {
@@ -1791,7 +1891,7 @@ namespace DshLauncher
                 ApplyPendingDshUpdate(false);
                 TryAutoUpdateDsh(false);
                 LaunchSpec spec = BuildLaunch();
-                if (spec == null && EnsureDsh()) spec = BuildLaunch();
+                if (spec == null && FindBinJs() == null && EnsureDsh()) spec = BuildLaunch();
                 if (spec == null)
                 {
                     Log("DSH 未就绪，启动取消");
