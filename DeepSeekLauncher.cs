@@ -337,7 +337,7 @@ namespace DshLauncher
             card.Controls.Add(ver);
 
             Label desc = new Label();
-            desc.Text = "便携版单文件启动工具：一键启动 / 重启 / 关闭 DSH Web，支持模型供应商配置导出导入、托盘常驻、开机自启与掉线看护。";
+            desc.Text = "便携版单文件启动工具：一键启动 / 重启 / 关闭 DSH Web，未安装时自动安装 Node.js 与 DSH，支持模型供应商配置导出导入、托盘常驻、开机自启与掉线看护。";
             desc.Size = new Size(326, 60);
             desc.Location = new Point(18, 82);
             card.Controls.Add(desc);
@@ -456,6 +456,7 @@ namespace DshLauncher
             List<string> candidates = new List<string>();
             string install = Environment.GetEnvironmentVariable("DSH_INSTALL_DIR");
             if (!string.IsNullOrEmpty(install)) candidates.Add(Path.Combine(install, "lib\\bin.js"));
+            candidates.Add(RuntimeBinJs());
             string exeDir = AppDomain.CurrentDomain.BaseDirectory;
             candidates.Add(Path.Combine(exeDir, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
             string node = FindInPath("node.exe");
@@ -484,8 +485,68 @@ namespace DshLauncher
             return AppDomain.CurrentDomain.BaseDirectory;
         }
 
+        private string DshRuntimeDir()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher", "dsh-runtime");
+        }
+
+        private string RuntimeBinJs()
+        {
+            return Path.Combine(DshRuntimeDir(), "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js");
+        }
+
+        private bool TryParseVersion(string s, out int major, out int minor, out int patch)
+        {
+            major = 0; minor = 0; patch = 0;
+            if (string.IsNullOrEmpty(s)) return false;
+            Match m = Regex.Match(s, @"(\d+)\.(\d+)\.(\d+)");
+            if (!m.Success) return false;
+            major = int.Parse(m.Groups[1].Value);
+            minor = int.Parse(m.Groups[2].Value);
+            patch = int.Parse(m.Groups[3].Value);
+            return true;
+        }
+
+        private int CompareVersion(int major, int minor, int patch, int wantMajor, int wantMinor, int wantPatch)
+        {
+            if (major != wantMajor) return major.CompareTo(wantMajor);
+            if (minor != wantMinor) return minor.CompareTo(wantMinor);
+            return patch.CompareTo(wantPatch);
+        }
+
+        // DSH 当前版本要求 Node.js ^24.22.3 || >=26.13.1，版本不够装上了也跑不起来。
+        private bool IsNodeVersionOk(string ver)
+        {
+            int major, minor, patch;
+            if (!TryParseVersion(ver, out major, out minor, out patch)) return false;
+            if (major == 24) return CompareVersion(major, minor, patch, 24, 22, 3) >= 0;
+            if (major == 26) return CompareVersion(major, minor, patch, 26, 13, 1) >= 0;
+            return major > 26;
+        }
+
+        private string GetNodeVersion(string nodeExe)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(nodeExe, "-v");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    string outp = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(5000);
+                    return outp.Trim();
+                }
+            }
+            catch { return null; }
+        }
+
         private string FindInstalledNodeExe()
         {
+            string best = null;
+            int bestMajor = -1, bestMinor = -1, bestPatch = -1;
             try
             {
                 string baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher");
@@ -493,10 +554,65 @@ namespace DshLauncher
                 foreach (string d in Directory.GetDirectories(baseDir, "node-v*"))
                 {
                     string exe = Path.Combine(d, "node.exe");
-                    if (File.Exists(exe)) return exe;
+                    if (!File.Exists(exe)) continue;
+                    int major, minor, patch;
+                    if (!TryParseVersion(Path.GetFileName(d), out major, out minor, out patch))
+                    {
+                        if (best == null) best = exe;
+                        continue;
+                    }
+                    if (best == null || CompareVersion(major, minor, patch, bestMajor, bestMinor, bestPatch) > 0)
+                    {
+                        best = exe;
+                        bestMajor = major; bestMinor = minor; bestPatch = patch;
+                    }
                 }
             }
             catch { }
+            return best;
+        }
+
+        private string ResolveNodeExeForLaunch()
+        {
+            string exe = Environment.GetEnvironmentVariable("DSH_NODE_EXECUTABLE");
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) exe = FindInPath("node.exe");
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) exe = FindInstalledNodeExe();
+            if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+            {
+                PrependPath(Path.GetDirectoryName(exe));
+                return exe;
+            }
+            return null;
+        }
+
+        private string ResolveNodeExeForInstall()
+        {
+            List<string> candidates = new List<string>();
+            string env = Environment.GetEnvironmentVariable("DSH_NODE_EXECUTABLE");
+            if (!string.IsNullOrEmpty(env)) candidates.Add(env);
+            string inPath = FindInPath("node.exe");
+            if (inPath != null) candidates.Add(inPath);
+            string portable = FindInstalledNodeExe();
+            if (portable != null) candidates.Add(portable);
+            foreach (string exe in candidates)
+            {
+                if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) continue;
+                string ver = GetNodeVersion(exe);
+                if (IsNodeVersionOk(ver))
+                {
+                    PrependPath(Path.GetDirectoryName(exe));
+                    Log("使用 Node.js " + ver + "（" + exe + "）");
+                    return exe;
+                }
+                Log("本机 Node.js 版本不够（" + (ver ?? "未知") + "，DSH 需要 24.22.3+ 的 24.x 或 26.13.1+），改用便携版");
+            }
+            if (!EnsureNode()) return null;
+            string downloaded = FindInstalledNodeExe();
+            if (downloaded != null && File.Exists(downloaded))
+            {
+                PrependPath(Path.GetDirectoryName(downloaded));
+                return downloaded;
+            }
             return null;
         }
 
@@ -510,12 +626,12 @@ namespace DshLauncher
         private bool EnsureNode()
         {
             string exe = FindInstalledNodeExe();
-            if (exe != null)
+            if (exe != null && IsNodeVersionOk(GetNodeVersion(exe)))
             {
                 PrependPath(Path.GetDirectoryName(exe));
                 return true;
             }
-            if (MessageBox.Show("未检测到 Node.js。\n\n是否自动下载安装 Node.js 便携版（约 30 MB，解压到 %LOCALAPPDATA%\\DeepSeekLauncher）？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show("未检测到可用的 Node.js（DSH 需要 24.22.3+ 的 24.x，或 26.13.1+）。\n\n是否自动下载安装 Node.js 便携版（约 30 MB，解压到 %LOCALAPPDATA%\\DeepSeekLauncher）？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return false;
             try
             {
@@ -560,7 +676,8 @@ namespace DshLauncher
                     using (Process p = Process.Start(psi)) { p.WaitForExit(180000); ok = (p.ExitCode == 0); }
                 }
                 try { File.Delete(zip); } catch { }
-                exe = FindInstalledNodeExe();
+                exe = Path.Combine(baseDir, "node-" + ver + "-win-x64", "node.exe");
+                if (!File.Exists(exe)) exe = FindInstalledNodeExe();
                 if (exe == null) { Log("Node.js 安装失败"); return false; }
                 PrependPath(Path.GetDirectoryName(exe));
                 Log("Node.js 已安装：" + Path.GetDirectoryName(exe));
@@ -573,10 +690,149 @@ namespace DshLauncher
             }
         }
 
+        private void CleanRuntimeInstall()
+        {
+            string runtime = DshRuntimeDir();
+            if (!runtime.EndsWith("DeepSeekLauncher\\dsh-runtime", StringComparison.OrdinalIgnoreCase)) return;
+            try
+            {
+                string nm = Path.Combine(runtime, "node_modules");
+                if (Directory.Exists(nm)) Directory.Delete(nm, true);
+                string lockFile = Path.Combine(runtime, "package-lock.json");
+                if (File.Exists(lockFile)) File.Delete(lockFile);
+            }
+            catch (Exception ex)
+            {
+                Log("清理上次安装残留失败：" + ex.Message);
+            }
+        }
+
+        private bool TryInstallDsh(string nodeExe, string registry)
+        {
+            string runtime = DshRuntimeDir();
+            try { Directory.CreateDirectory(runtime); }
+            catch (Exception ex) { Log("创建安装目录失败：" + ex.Message); return false; }
+            string pkgJson = Path.Combine(runtime, "package.json");
+            try
+            {
+                if (!File.Exists(pkgJson))
+                    File.WriteAllText(pkgJson, "{\"name\":\"dsh-runtime\",\"private\":true,\"version\":\"1.0.0\"}\r\n", new UTF8Encoding(false));
+            }
+            catch { }
+
+            // 写死 @latest 标签并指定源：裸包名走本机默认源时，镜像元数据缺 latest
+            // 标签会退到 @* 范围，而 DSH 全是 rc 预发布版，匹配不上就报 ETARGET。
+            string installArgs = "install --prefix \"" + runtime + "\" @deepseek-ai/dsh@latest"
+                + " --registry=" + registry + " --no-fund --no-audit --loglevel=warn";
+            string nodeDir = Path.GetDirectoryName(nodeExe);
+            string npmCli = Path.Combine(nodeDir, "node_modules\\npm\\bin\\npm-cli.js");
+            ProcessStartInfo psi;
+            if (File.Exists(npmCli))
+            {
+                psi = new ProcessStartInfo(nodeExe, "\"" + npmCli + "\" " + installArgs);
+            }
+            else
+            {
+                string npmCmd = Path.Combine(nodeDir, "npm.cmd");
+                if (!File.Exists(npmCmd)) npmCmd = FindInPath("npm.cmd");
+                if (npmCmd == null) { Log("未找到 npm，无法自动安装 DSH"); return false; }
+                psi = new ProcessStartInfo("cmd.exe", "/c \"\"" + npmCmd + "\" " + installArgs + "\"");
+            }
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.WorkingDirectory = runtime;
+            try
+            {
+                using (Process p = Process.Start(psi))
+                {
+                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (!string.IsNullOrEmpty(e.Data)) Log(e.Data);
+                    };
+                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (!string.IsNullOrEmpty(e.Data)) Log(e.Data);
+                    };
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    Stopwatch sw = Stopwatch.StartNew();
+                    double lastHeartbeat = 0;
+                    bool timedOut = false;
+                    while (!p.HasExited)
+                    {
+                        Application.DoEvents();
+                        double elapsed = sw.Elapsed.TotalSeconds;
+                        if (elapsed > 600)
+                        {
+                            timedOut = true;
+                            Log("安装超过 10 分钟未完成，终止本次安装");
+                            RunTaskkill(p.Id, false);
+                            break;
+                        }
+                        if (elapsed - lastHeartbeat >= 20)
+                        {
+                            lastHeartbeat = elapsed;
+                            Log("正在安装 DSH，已等待 " + (int)elapsed + " 秒，首次安装需要几分钟…");
+                        }
+                        Thread.Sleep(200);
+                    }
+                    p.WaitForExit();
+                    if (timedOut) return false;
+                    if (p.ExitCode != 0)
+                    {
+                        Log("npm 安装失败（退出码 " + p.ExitCode + "，源：" + registry + "）");
+                        return false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("自动安装 DSH 出错：" + ex.Message);
+                return false;
+            }
+            if (!File.Exists(RuntimeBinJs()))
+            {
+                Log("npm 报告成功，但没找到 " + RuntimeBinJs());
+                return false;
+            }
+            return true;
+        }
+
+        private bool EnsureDsh()
+        {
+            if (File.Exists(RuntimeBinJs())) return true;
+            string nodeExe = ResolveNodeExeForInstall();
+            if (nodeExe == null)
+            {
+                Log("没有可用的 Node.js，无法自动安装 DSH");
+                return false;
+            }
+            Log("未检测到 DSH，开始自动安装（首次需要联网，约几分钟）…");
+            List<string> registries = new List<string>();
+            string custom = Environment.GetEnvironmentVariable("DSH_NPM_REGISTRY");
+            if (!string.IsNullOrEmpty(custom)) registries.Add(custom.Trim());
+            if (!registries.Contains("https://registry.npmmirror.com")) registries.Add("https://registry.npmmirror.com");
+            if (!registries.Contains("https://registry.npmjs.org/")) registries.Add("https://registry.npmjs.org/");
+            for (int i = 0; i < registries.Count; i++)
+            {
+                Log("使用 npm 源：" + registries[i]);
+                CleanRuntimeInstall();
+                if (TryInstallDsh(nodeExe, registries[i]))
+                {
+                    Log("DSH 已自动安装到 " + DshRuntimeDir());
+                    return true;
+                }
+                if (i + 1 < registries.Count) Log("该源安装失败，换下一个源重试…");
+            }
+            Log("DSH 自动安装失败：所有 npm 源都没装上。请检查网络/代理后重试，或手动执行 npm install -g @deepseek-ai/dsh@latest");
+            return false;
+        }
+
         private LaunchSpec BuildLaunch()
         {
-            string nodeExe = Environment.GetEnvironmentVariable("DSH_NODE_EXECUTABLE");
-            if (string.IsNullOrEmpty(nodeExe) || !File.Exists(nodeExe)) nodeExe = FindInPath("node.exe");
+            string nodeExe = ResolveNodeExeForLaunch();
             string binJs = FindBinJs();
             if (!string.IsNullOrEmpty(nodeExe) && File.Exists(nodeExe) && !string.IsNullOrEmpty(binJs))
             {
@@ -595,15 +851,7 @@ namespace DshLauncher
                 spec.WorkingDirectory = WorkspaceDir();
                 return spec;
             }
-            string npx = FindInPath("npx.cmd");
-            if (npx != null)
-            {
-                LaunchSpec spec = new LaunchSpec();
-                spec.FileName = "cmd.exe";
-                spec.Arguments = "/c \"npx -y @deepseek-ai/dsh web --no-open --port " + port + "\"";
-                spec.WorkingDirectory = WorkspaceDir();
-                return spec;
-            }
+            // 没装 DSH 时返回 null，由 DoStart 走 EnsureDsh 自动安装，不再用 npx 临时拉取。
             return null;
         }
 
@@ -683,52 +931,50 @@ namespace DshLauncher
 
         private void DoStart()
         {
+            if (busy) return;
             if (IsListening()) { desiredRunning = true; Log("已在运行"); RefreshStatus(); return; }
-            LaunchSpec spec = BuildLaunch();
-            if (spec == null)
+            SetBusy("状态：启动中…");
+            try
             {
-                string localNode = FindInstalledNodeExe();
-                if (localNode != null)
-                {
-                    PrependPath(Path.GetDirectoryName(localNode));
-                    spec = BuildLaunch();
-                }
-                if (spec == null && EnsureNode()) spec = BuildLaunch();
+                LaunchSpec spec = BuildLaunch();
+                if (spec == null && EnsureDsh()) spec = BuildLaunch();
                 if (spec == null)
                 {
-                    Log("未找到 DSH：请安装 Node.js 后执行 npx @deepseek-ai/dsh，或设置 DSH_INSTALL_DIR");
+                    Log("DSH 未就绪，启动取消");
                     return;
                 }
-            }
-            SetBusy("状态：启动中…");
-            Log("启动中…");
-            bool ok = false;
-            for (int attempt = 1; attempt <= 3 && !ok; attempt++)
-            {
-                if (attempt > 1)
+                Log("启动中…");
+                bool ok = false;
+                for (int attempt = 1; attempt <= 3 && !ok; attempt++)
                 {
-                    Log("启动失败，2 秒后重试（第 " + attempt + " 次）…");
-                    try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch { }
-                    Thread.Sleep(2000);
+                    if (attempt > 1)
+                    {
+                        Log("启动失败，2 秒后重试（第 " + attempt + " 次）…");
+                        try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch { }
+                        Thread.Sleep(2000);
+                    }
+                    ok = TryStartOnce(spec);
                 }
-                ok = TryStartOnce(spec);
+                if (ok)
+                {
+                    desiredRunning = true;
+                    watchdogFails = 0;
+                    watchdogNext = DateTime.MinValue;
+                    Log("已启动（PID " + cachedPid + "）");
+                    Log("地址：" + currentUrl);
+                }
+                else
+                {
+                    PumpLog();
+                    Log("启动失败（端口未监听），请查看上面的日志");
+                    ShowError("启动失败：端口未监听，请查看日志。");
+                }
             }
-            if (ok)
+            finally
             {
-                desiredRunning = true;
-                watchdogFails = 0;
-                watchdogNext = DateTime.MinValue;
-                Log("已启动（PID " + cachedPid + "）");
-                Log("地址：" + currentUrl);
+                busy = false;
+                RefreshStatus();
             }
-            else
-            {
-                PumpLog();
-                Log("启动失败（端口未监听），请查看上面的日志");
-                ShowError("启动失败：端口未监听，请查看日志。");
-            }
-            busy = false;
-            RefreshStatus();
         }
 
         private bool TryStartOnce(LaunchSpec spec)

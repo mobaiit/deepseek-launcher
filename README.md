@@ -11,6 +11,7 @@
 - 设置页：开机自启动、关闭窗口最小化到托盘、启动时自动启动 DSH、DSH 掉线自动重启（开关即时生效并保存到注册表）
 
 - 一键启动 / 重启 / 关闭 DSH Web，实时显示运行状态与 PID
+- 未安装 DSH 时自动安装：写死 `@deepseek-ai/dsh@latest`，先试 npmmirror 镜像源、失败自动换 npm 官方源，装到 `%LOCALAPPDATA%\DeepSeekLauncher\dsh-runtime`，之后启动直接用本地这份，不再联网拉包
 - 启动就绪后自动抓取带 token 的登录地址，点击"打开界面"即可进入
 - 内嵌 DeepSeek 鲸鱼图标与 logo，无黑框、无外部脚本依赖
 - 一键导出 / 导入模型供应商配置（`cordis.patch.yml` 中的 `llm-*` 条目，可选是否包含 API 密钥）
@@ -21,8 +22,8 @@
 1. 下载 `DeepSeekLauncher.exe`，双击运行。
 2. 点"启动"：
    - 本机已安装 DSH（`dsh` 在 PATH 中，或设置了 `DSH_INSTALL_DIR`）→ 直接启动；
-   - 未检测到 Node.js / DSH → 弹窗询问，确认后自动下载 Node.js 便携版（约 30 MB，解压到 `%LOCALAPPDATA%\DeepSeekLauncher`，免管理员权限），随后执行 `npx -y @deepseek-ai/dsh web` 拉取并启动 DSH。
-3. 首次使用需联网下载 Node / DSH；之后有缓存，无需重复下载。
+   - 未检测到 DSH → 自动安装到 `%LOCALAPPDATA%\DeepSeekLauncher\dsh-runtime`（`npm install --prefix … @deepseek-ai/dsh@latest`，先试 npmmirror、失败换 npm 官方源），装好后直接启动。Node.js 版本不够（DSH 需要 24.22.3+ 的 24.x，或 26.13.1+）或没装时，会弹窗询问，确认后自动下载 Node.js 便携版（约 30 MB，解压到 `%LOCALAPPDATA%\DeepSeekLauncher`，免管理员权限）。
+3. 首次使用需联网下载 Node / DSH，安装约几分钟，日志里有进度；之后直接用本地安装，无需重复下载。
 
 
 > 如果 DSH 进程是以管理员权限运行的，点「关闭/重启」时会弹出 UAC 提示请求管理员权限，允许即可。
@@ -35,9 +36,10 @@
 ## 查找顺序
 
 1. 环境变量 `DSH_NODE_EXECUTABLE` / `DSH_INSTALL_DIR`
-2. `node.exe`（PATH、exe 同目录、`%APPDATA%\npm`）旁边的 `node_modules\@deepseek-ai\dsh\lib\bin.js`
-3. PATH 中的 `dsh.cmd`
-4. PATH 中的 `npx.cmd` → `npx -y @deepseek-ai/dsh web`
+2. 自动安装目录 `%LOCALAPPDATA%\DeepSeekLauncher\dsh-runtime\node_modules\@deepseek-ai\dsh\lib\bin.js`
+3. `node.exe`（PATH、exe 同目录、`%APPDATA%\npm`）旁边的 `node_modules\@deepseek-ai\dsh\lib\bin.js`
+4. PATH 中的 `dsh.cmd`
+5. 都没有 → 自动安装 DSH（见上），不再用 `npx` 临时拉取
 
 ## 可选参数 / 环境变量
 
@@ -46,6 +48,7 @@
 | `DeepSeekLauncher.exe 3081` | 指定端口（默认 3080） |
 | `DSH_WORKSPACE` | 指定工作目录；否则用 `文档\deepseek-harness\default-workspace`，不存在时退回 exe 所在目录 |
 | `DSH_LAUNCHER_DEBUG=1` | 在 exe 同目录输出调试日志 `dsh-launcher-debug.txt` |
+| `DSH_NPM_REGISTRY` | 自动安装 DSH 时优先使用的 npm 源；不设置则先试 npmmirror、失败换 npm 官方源 |
 
 ## 从源码构建
 
@@ -54,7 +57,9 @@
 ```bat
 csc /target:winexe /out:DeepSeekLauncher.exe ^
   /win32icon:deepseek.ico /resource:deepseek-logo.png,deepseek-logo.png ^
-  /reference:System.Windows.Forms.dll /reference:System.Drawing.dll DeepSeekLauncher.cs
+  /resource:github.png,github.png ^
+  /reference:System.Windows.Forms.dll /reference:System.Drawing.dll ^
+  /reference:System.Web.Extensions.dll DeepSeekLauncher.cs
 ```
 
 图标与 logo 分别取自 `https://www.deepseek.com/favicon.ico`，构建时转成多尺寸 ico 与 png 后嵌入。
@@ -67,6 +72,7 @@ csc /target:winexe /out:DeepSeekLauncher.exe ^
 ## 常见问题
 
 - **点“关闭”提示“无法结束 PID”**：DSH 进程若以管理员身份运行，普通权限结束不了；新版会自动请求 UAC 提权，允许即可。
+- **启动报 `ETARGET ... @deepseek-ai/dsh@*`**：用 `npx -y @deepseek-ai/dsh` 裸包名拉取时，本机 npm 源的元数据缺 `latest` 标签会退到 `@*` 范围，而 DSH 全是 rc 预发布版匹配不上。本启动器改为自动安装并写死 `@latest` 标签、指定 npm 源，不走这条路。
 - **启动报 `EPERM ... cordis.yml`**：exe 所在目录若被设置了低完整性级别（Low integrity，常见于某些沙箱工作区），从该目录启动的 exe 也会以低权限运行，写不了 `%USERPROFILE%\.dsh`。解决方法：把 exe 复制到桌面或其他普通目录再运行，或执行 `icacls DeepSeekLauncher.exe /setintegritylevel Medium`。
 
 ## 交流
