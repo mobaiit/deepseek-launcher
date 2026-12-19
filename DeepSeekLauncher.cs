@@ -54,7 +54,7 @@ namespace DshLauncher
         private bool setMinimizeToTray = true;
         private bool setAutoStartDsh = true;
         private bool setWatchdog = true;
-        private bool setAutoUpdateDsh = true;
+        private bool setAutoUpdateDsh = false;
         private bool setAutoUpdateLauncher = true;
         private string availableDshVersion = null;
         private string availableLauncherVersion = null;
@@ -279,7 +279,7 @@ namespace DshLauncher
             y += 66;
             AddToggle(pageSettings, "DSH 掉线自动重启", "检测到 DSH 停止时自动重新启动（手动关闭不触发）", y, setWatchdog, delegate(bool v) { SettingWatchdog = v; });
             y += 66;
-            AddToggle(pageSettings, "自动更新 DeepSeek Harness", "默认开启，静默更新；关闭后仅提示有新版", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
+            AddToggle(pageSettings, "自动更新 DeepSeek Harness", "默认关闭，仅提示有新版；开启后静默更新", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
             y += 66;
             AddToggle(pageSettings, "自动更新启动器", "默认开启，静默更新；关闭后仅提示有新版", y, setAutoUpdateLauncher, delegate(bool v) { SettingAutoUpdateLauncher = v; });
         }
@@ -1656,7 +1656,7 @@ namespace DshLauncher
                         setMinimizeToTray = Convert.ToInt32(k.GetValue("MinimizeToTray", 1)) == 1;
                         setAutoStartDsh = Convert.ToInt32(k.GetValue("AutoStartDsh", 1)) == 1;
                         setWatchdog = Convert.ToInt32(k.GetValue("Watchdog", 1)) == 1;
-                        setAutoUpdateDsh = Convert.ToInt32(k.GetValue("AutoUpdateDsh3", 1)) == 1;
+                        setAutoUpdateDsh = Convert.ToInt32(k.GetValue("AutoUpdateDsh4", 0)) == 1;
                         setAutoUpdateLauncher = Convert.ToInt32(k.GetValue("AutoUpdateLauncher2", 1)) == 1;
                     }
                 }
@@ -1674,7 +1674,7 @@ namespace DshLauncher
                     k.SetValue("MinimizeToTray", setMinimizeToTray ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoStartDsh", setAutoStartDsh ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("Watchdog", setWatchdog ? 1 : 0, RegistryValueKind.DWord);
-                    k.SetValue("AutoUpdateDsh3", setAutoUpdateDsh ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("AutoUpdateDsh4", setAutoUpdateDsh ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoUpdateLauncher2", setAutoUpdateLauncher ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoStart", setAutoStart ? 1 : 0, RegistryValueKind.DWord);
                 }
