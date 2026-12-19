@@ -24,12 +24,12 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.3.6";
+        private const string LauncherVersion = "1.3.7";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
         private TextBox txtLog;
-        private Button btnStart, btnRestart, btnStop, btnOpen, btnExport, btnImport, btnSettings, btnUpdate;
+        private Button btnStart, btnRestart, btnStop, btnOpen, btnExport, btnImport, btnUpdate;
         private Label lblVersion;
         private PictureBox picLogo;
         private LinkLabel lblQq;
@@ -317,30 +317,14 @@ namespace DshLauncher
         private List<string> FetchDshVersions()
         {
             List<string> versions = new List<string>();
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
-            foreach (string registry in NpmRegistries())
+            string json = FetchNpmMetadata("application/vnd.npm.install-v1+json", 10000);
+            if (json != null)
             {
-                try
+                foreach (Match m in Regex.Matches(json, "\"version\"\\s*:\\s*\"([^\"]+)\""))
                 {
-                    string url = registry.TrimEnd(new char[] { '/' }) + "/@deepseek-ai%2fdsh";
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                    req.Timeout = 10000;
-                    req.ReadWriteTimeout = 10000;
-                    req.UserAgent = "DeepSeekLauncher";
-                    req.Accept = "application/vnd.npm.install-v1+json";
-                    using (WebResponse resp = req.GetResponse())
-                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                    {
-                        string json = sr.ReadToEnd();
-                        foreach (Match m in Regex.Matches(json, "\"version\"\\s*:\\s*\"([^\"]+)\""))
-                        {
-                            string v = m.Groups[1].Value;
-                            if (!versions.Contains(v)) versions.Add(v);
-                        }
-                    }
-                    if (versions.Count > 0) break;
+                    string v = m.Groups[1].Value;
+                    if (!versions.Contains(v)) versions.Add(v);
                 }
-                catch { }
             }
             versions.Sort(delegate(string a, string b) { return CompareSemver(b, a); });
             return versions;
@@ -669,12 +653,17 @@ namespace DshLauncher
             return null;
         }
 
-        private string FindBinJs()
+        // DSH 入口候选路径，按优先级排。externalOnly 时只看启动器目录之外的
+        // 手动/全局安装（回滚时判断本机原有旧版用）。
+        private List<string> BinJsCandidates(bool externalOnly)
         {
             List<string> candidates = new List<string>();
-            string install = Environment.GetEnvironmentVariable("DSH_INSTALL_DIR");
-            if (!string.IsNullOrEmpty(install)) candidates.Add(Path.Combine(install, "lib\\bin.js"));
-            candidates.Add(RuntimeBinJs());
+            if (!externalOnly)
+            {
+                string install = Environment.GetEnvironmentVariable("DSH_INSTALL_DIR");
+                if (!string.IsNullOrEmpty(install)) candidates.Add(Path.Combine(install, "lib\\bin.js"));
+                candidates.Add(RuntimeBinJs());
+            }
             string exeDir = AppDomain.CurrentDomain.BaseDirectory;
             candidates.Add(Path.Combine(exeDir, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
             string node = FindInPath("node.exe");
@@ -686,12 +675,30 @@ namespace DshLauncher
             }
             string appdata = Environment.GetEnvironmentVariable("APPDATA");
             if (!string.IsNullOrEmpty(appdata)) candidates.Add(Path.Combine(appdata, "npm\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
+            return candidates;
+        }
+
+        private string FirstExisting(List<string> candidates)
+        {
             foreach (string c in candidates)
             {
                 try { if (File.Exists(c)) return Path.GetFullPath(c); }
                 catch { }
             }
             return null;
+        }
+
+        private string FindBinJs()
+        {
+            return FirstExisting(BinJsCandidates(false));
+        }
+
+        // 启动器目录之外本机已有的 DSH（手动/全局安装），没有则 null。
+        private string ExternalBinJs()
+        {
+            string found = FirstExisting(BinJsCandidates(true));
+            if (found != null) return found;
+            return FindInPath("dsh.cmd");
         }
 
         private string WorkspaceDir()
@@ -1067,15 +1074,7 @@ namespace DshLauncher
 
         private string InstalledDshVersion()
         {
-            try
-            {
-                string pkg = Path.Combine(DshRuntimeDir(), "node_modules\\@deepseek-ai\\dsh\\package.json");
-                if (!File.Exists(pkg)) return null;
-                Match m = Regex.Match(File.ReadAllText(pkg), "\"version\"\\s*:\\s*\"([^\"]+)\"");
-                if (m.Success) return m.Groups[1].Value;
-            }
-            catch { }
-            return null;
+            return DshVersionAt(RuntimeBinJs());
         }
 
         // 从某个 bin.js 路径读它所属包的版本号（...\\@deepseek-ai\\dsh\\lib\\bin.js）。
@@ -1084,8 +1083,7 @@ namespace DshLauncher
             try
             {
                 if (string.IsNullOrEmpty(binJs)) return null;
-                string pkgDir = Path.GetDirectoryName(Path.GetDirectoryName(binJs));
-                string pkg = Path.Combine(pkgDir, "package.json");
+                string pkg = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(binJs)), "package.json");
                 if (!File.Exists(pkg)) return null;
                 Match m = Regex.Match(File.ReadAllText(pkg), "\"version\"\\s*:\\s*\"([^\"]+)\"");
                 if (m.Success) return m.Groups[1].Value;
@@ -1102,18 +1100,7 @@ namespace DshLauncher
             if (v != null) return v;
             string cmd = FindInPath("dsh.cmd");
             if (cmd != null)
-            {
-                string pkg = Path.Combine(Path.GetDirectoryName(cmd), "node_modules\\@deepseek-ai\\dsh\\package.json");
-                try
-                {
-                    if (File.Exists(pkg))
-                    {
-                        Match m = Regex.Match(File.ReadAllText(pkg), "\"version\"\\s*:\\s*\"([^\"]+)\"");
-                        if (m.Success) return m.Groups[1].Value;
-                    }
-                }
-                catch { }
-            }
+                return DshVersionAt(Path.Combine(Path.GetDirectoryName(cmd), "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
             return null;
         }
 
@@ -1164,29 +1151,39 @@ namespace DshLauncher
             return ia.Length.CompareTo(ib.Length);
         }
 
-        private string FetchLatestDshVersion()
+        private string HttpGet(string url, string accept, int timeoutMs)
         {
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.UserAgent = "DeepSeekLauncher";
+            if (accept != null) req.Accept = accept;
+            using (WebResponse resp = req.GetResponse())
+            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
+        // 依次试各 npm 源拉 DSH 元数据，任一成功就返回。
+        private string FetchNpmMetadata(string accept, int timeoutMs)
+        {
             foreach (string registry in NpmRegistries())
             {
                 try
                 {
-                    string url = registry.TrimEnd(new char[] { '/' }) + "/@deepseek-ai%2fdsh";
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                    req.Timeout = 8000;
-                    req.ReadWriteTimeout = 8000;
-                    req.UserAgent = "DeepSeekLauncher";
-                    using (WebResponse resp = req.GetResponse())
-                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                    {
-                        string json = sr.ReadToEnd();
-                        Match m = Regex.Match(json, "\"dist-tags\"\\s*:\\s*\\{[^}]*\"latest\"\\s*:\\s*\"([^\"]+)\"");
-                        if (m.Success) return m.Groups[1].Value;
-                    }
+                    return HttpGet(registry.TrimEnd(new char[] { '/' }) + "/@deepseek-ai%2fdsh", accept, timeoutMs);
                 }
                 catch { }
             }
             return null;
+        }
+
+        private string FetchLatestDshVersion()
+        {
+            string json = FetchNpmMetadata(null, 8000);
+            if (json == null) return null;
+            Match m = Regex.Match(json, "\"dist-tags\"\\s*:\\s*\\{[^}]*\"latest\"\\s*:\\s*\"([^\"]+)\"");
+            return m.Success ? m.Groups[1].Value : null;
         }
 
         private string StagingDir() { return DshRuntimeDir() + "-new"; }
@@ -1344,30 +1341,6 @@ namespace DshLauncher
             return false;
         }
 
-        // 启动器目录之外本机已有的 DSH（手动/全局安装），没有则 null。
-        private string ExternalBinJs()
-        {
-            List<string> candidates = new List<string>();
-            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-            candidates.Add(Path.Combine(exeDir, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
-            string node = FindInPath("node.exe");
-            if (node != null)
-            {
-                string nd = Path.GetDirectoryName(node);
-                candidates.Add(Path.Combine(nd, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
-                candidates.Add(Path.Combine(nd, "..\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
-            }
-            string appdata = Environment.GetEnvironmentVariable("APPDATA");
-            if (!string.IsNullOrEmpty(appdata)) candidates.Add(Path.Combine(appdata, "npm\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
-            foreach (string c in candidates)
-            {
-                try { if (File.Exists(c)) return Path.GetFullPath(c); }
-                catch { }
-            }
-            if (FindInPath("dsh.cmd") != null) return FindInPath("dsh.cmd");
-            return null;
-        }
-
         // 检查并更新到 latest。先装到临时目录验证成功再替换，
         // 更新失败保留旧版继续用。服务正在运行且是自动检查时，
         // 只下载不应用，等下次启动或停止服务时再换，不打断使用；
@@ -1496,21 +1469,11 @@ namespace DshLauncher
             downloadUrl = null;
             try
             {
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/mobaiit/deepseek-launcher/releases/latest");
-                req.Timeout = 8000;
-                req.ReadWriteTimeout = 8000;
-                req.UserAgent = "DeepSeekLauncher";
-                req.Accept = "application/vnd.github+json";
-                using (WebResponse resp = req.GetResponse())
-                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                {
-                    string json = sr.ReadToEnd();
-                    Match tm = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
-                    if (tm.Success) latest = tm.Groups[1].Value;
-                    Match um = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+/DeepSeekLauncher\\.exe)\"");
-                    if (um.Success) downloadUrl = um.Groups[1].Value;
-                }
+                string json = HttpGet("https://api.github.com/repos/mobaiit/deepseek-launcher/releases/latest", "application/vnd.github+json", 8000);
+                Match tm = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
+                if (tm.Success) latest = tm.Groups[1].Value;
+                Match um = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+/DeepSeekLauncher\\.exe)\"");
+                if (um.Success) downloadUrl = um.Groups[1].Value;
             }
             catch (Exception ex)
             {
@@ -2321,10 +2284,6 @@ namespace DshLauncher
             Close();
         }
 
-        private void ShowSettings()
-        {
-            ShowPage(1);
-        }
         private void ShowError(string msg)
         {
             try
