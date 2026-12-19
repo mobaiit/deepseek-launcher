@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.3.8";
+        private const string LauncherVersion = "1.3.9";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -361,7 +361,9 @@ namespace DshLauncher
                 dlg.Controls.Add(cancel);
                 dlg.AcceptButton = ok;
                 dlg.CancelButton = cancel;
-                return dlg.ShowDialog(this) == DialogResult.OK;
+                bool yes = dlg.ShowDialog(this) == DialogResult.OK;
+                if (yes) ShowPage(0);
+                return yes;
             }
         }
 
@@ -451,24 +453,25 @@ namespace DshLauncher
             bool localBackup = BackupDshVersion() == target;
             DialogResult r = MessageBox.Show(this,
                 "确定把 DeepSeek Harness 从 " + current + " 切换到 " + target + " 吗？\n\n" + (localBackup
-                    ? "本地还留着旧版，直接换上" + (IsListening() ? "，服务会短暂重启" : "") + "。"
-                    : "旧版会重新下载（需要联网，约几分钟），下载期间服务不受影响；下载好后" + (IsListening() ? "服务会短暂重启" : "直接换上") + "。") + "之后还能在设置里再换回来。",
+                    ? "本地还留着这个版本，直接换上" + (IsListening() ? "，服务会短暂重启" : "") + "。"
+                    : "这个版本会重新下载（需要联网，约几分钟），下载期间服务不受影响；下载好后" + (IsListening() ? "服务会短暂重启" : "直接换上") + "。") + "之后还能在设置里再换回来。",
                 "安装 DSH 指定版本", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes) return;
+            ShowPage(0);
             if (!localBackup)
             {
-                SetBusy("状态：下载旧版中…");
+                SetBusy("状态：下载中…");
                 bool downloaded = false;
                 try
                 {
-                    Log("重新下载 DSH 旧版 " + target + "…");
+                    Log("下载 DSH " + target + "…");
                     downloaded = DownloadDshVersion(target);
                 }
                 finally { busy = false; RefreshStatus(); }
                 if (!downloaded)
                 {
                     Log("下载失败，安装取消，继续使用 " + current);
-                    ShowError("旧版下载失败，请检查网络后重试。");
+                    ShowError("下载失败，请检查网络后重试。");
                     return;
                 }
             }
