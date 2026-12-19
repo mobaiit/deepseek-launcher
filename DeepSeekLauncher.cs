@@ -24,7 +24,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.2.0";
+        private const string LauncherVersion = "1.3.0";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -54,10 +54,10 @@ namespace DshLauncher
         private bool setMinimizeToTray = true;
         private bool setAutoStartDsh = true;
         private bool setWatchdog = true;
-        private bool setAutoUpdateDsh = false;
-        private bool setAutoUpdateLauncher = false;
-        private string promptedDshVersion = null;
-        private string promptedLauncherVersion = null;
+        private bool setAutoUpdateDsh = true;
+        private bool setAutoUpdateLauncher = true;
+        private string availableDshVersion = null;
+        private string availableLauncherVersion = null;
         private DateTime nextUpdateCheck = DateTime.MinValue;
         private bool startupUpdateChecked = false;
         public bool ShowSettingsOnStart = false;
@@ -279,9 +279,9 @@ namespace DshLauncher
             y += 66;
             AddToggle(pageSettings, "DSH 掉线自动重启", "检测到 DSH 停止时自动重新启动（手动关闭不触发）", y, setWatchdog, delegate(bool v) { SettingWatchdog = v; });
             y += 66;
-            AddToggle(pageSettings, "自动更新 DeepSeek Harness", "关闭时检测到新版弹窗询问，开启后自动更新不弹窗", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
+            AddToggle(pageSettings, "自动更新 DeepSeek Harness", "默认开启，静默更新；关闭后仅提示有新版", y, setAutoUpdateDsh, delegate(bool v) { SettingAutoUpdateDsh = v; });
             y += 66;
-            AddToggle(pageSettings, "自动更新启动器", "关闭时检测到新版弹窗询问，开启后自动更新不弹窗", y, setAutoUpdateLauncher, delegate(bool v) { SettingAutoUpdateLauncher = v; });
+            AddToggle(pageSettings, "自动更新启动器", "默认开启，静默更新；关闭后仅提示有新版", y, setAutoUpdateLauncher, delegate(bool v) { SettingAutoUpdateLauncher = v; });
         }
 
         private void AddToggle(Panel page, string titleText, string desc, int y, bool initial, Action<bool> changed)
@@ -885,6 +885,8 @@ namespace DshLauncher
             if (lblVersion == null) return;
             string v = InstalledDshVersion();
             string txt = "DSH 版本：" + (v ?? "未安装（启动时自动安装）");
+            if (availableDshVersion != null) txt += "（有新版 " + availableDshVersion + "）";
+            if (availableLauncherVersion != null) txt += "  启动器有新版 " + availableLauncherVersion;
             if (lblVersion.Text != txt) lblVersion.Text = txt;
         }
 
@@ -962,15 +964,17 @@ namespace DshLauncher
                 Log("DSH 已是最新版（" + current + "）");
                 return false;
             }
-            if (current != null && !setAutoUpdateDsh)
+            if (current != null && !setAutoUpdateDsh && !manual)
             {
-                if (promptedDshVersion == latest) return false;
-                promptedDshVersion = latest;
-                DialogResult r = MessageBox.Show(this,
-                    "检测到 DeepSeek Harness 新版 " + latest + "（当前 " + current + "）。\n\n是否现在更新？更新期间服务会短暂停止，完成后自动重启。",
-                    "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (r != DialogResult.Yes) { Log("已跳过 DSH " + latest + " 更新"); return false; }
+                if (availableDshVersion != latest)
+                {
+                    availableDshVersion = latest;
+                    Log("检测到 DSH 新版 " + latest + "（当前 " + current + "），自动更新已关闭，点「检查更新」可手动更新");
+                    UpdateVersionLabel();
+                }
+                return false;
             }
+            availableDshVersion = null;
             Log(current == null
                 ? "检测到 DSH 最新版 " + latest + "，开始自动安装…"
                 : "检测到 DSH 新版 " + latest + "（当前 " + current + "），开始更新…");
@@ -1060,15 +1064,18 @@ namespace DshLauncher
                 if (manual) Log("启动器已是最新版（" + LauncherVersion + "）");
                 return false;
             }
-            if (!setAutoUpdateLauncher)
+            if (!setAutoUpdateLauncher && !manual)
             {
-                if (promptedLauncherVersion == latest) return false;
-                promptedLauncherVersion = latest;
-                DialogResult r = MessageBox.Show(this,
-                    "检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "）。\n\n是否现在更新？更新后启动器会自动重启，DSH 服务不受影响。",
-                    "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (r != DialogResult.Yes) { Log("已跳过启动器 " + latest + " 更新"); return false; }
+                if (availableLauncherVersion != latest)
+                {
+                    availableLauncherVersion = latest;
+                    Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "），自动更新已关闭，点「检查更新」可手动更新");
+                    UpdateVersionLabel();
+                    try { if (trayIcon != null) trayIcon.ShowBalloonTip(3000, "DeepSeek 启动器", "有新版 " + latest + " 可用，点「检查更新」更新", ToolTipIcon.Info); } catch { }
+                }
+                return false;
             }
+            availableLauncherVersion = null;
             Log("检测到启动器新版 " + latest + "（当前 " + LauncherVersion + "），开始更新…");
             string exePath = Application.ExecutablePath;
             string newPath = exePath + ".new";
@@ -1649,8 +1656,8 @@ namespace DshLauncher
                         setMinimizeToTray = Convert.ToInt32(k.GetValue("MinimizeToTray", 1)) == 1;
                         setAutoStartDsh = Convert.ToInt32(k.GetValue("AutoStartDsh", 1)) == 1;
                         setWatchdog = Convert.ToInt32(k.GetValue("Watchdog", 1)) == 1;
-                        setAutoUpdateDsh = Convert.ToInt32(k.GetValue("AutoUpdateDsh2", 0)) == 1;
-                        setAutoUpdateLauncher = Convert.ToInt32(k.GetValue("AutoUpdateLauncher", 0)) == 1;
+                        setAutoUpdateDsh = Convert.ToInt32(k.GetValue("AutoUpdateDsh3", 1)) == 1;
+                        setAutoUpdateLauncher = Convert.ToInt32(k.GetValue("AutoUpdateLauncher2", 1)) == 1;
                     }
                 }
             }
@@ -1667,8 +1674,8 @@ namespace DshLauncher
                     k.SetValue("MinimizeToTray", setMinimizeToTray ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoStartDsh", setAutoStartDsh ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("Watchdog", setWatchdog ? 1 : 0, RegistryValueKind.DWord);
-                    k.SetValue("AutoUpdateDsh2", setAutoUpdateDsh ? 1 : 0, RegistryValueKind.DWord);
-                    k.SetValue("AutoUpdateLauncher", setAutoUpdateLauncher ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("AutoUpdateDsh3", setAutoUpdateDsh ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("AutoUpdateLauncher2", setAutoUpdateLauncher ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoStart", setAutoStart ? 1 : 0, RegistryValueKind.DWord);
                 }
             }
