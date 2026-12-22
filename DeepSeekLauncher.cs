@@ -25,7 +25,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.1";
+        private const string LauncherVersion = "1.0.2";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -781,15 +781,15 @@ namespace DshLauncher
                 Directory.CreateDirectory(binDir);
                 string cmd = "@echo off\r\n"
                     + "setlocal\r\n"
-                    + "set \"DSH_HOME=%LOCALAPPDATA%\\DeepSeekLauncher\"\r\n"
-                    + "for /d %%D in (\"%DSH_HOME%\\node-v*-win-x64\") do set \"DSH_NODE=%%D\\node.exe\"\r\n"
+                    + "set \"DSH_LAUNCHER_HOME=%LOCALAPPDATA%\\DeepSeekLauncher\"\r\n"
+                    + "for /d %%D in (\"%DSH_LAUNCHER_HOME%\\node-v*-win-x64\") do set \"DSH_NODE=%%D\\node.exe\"\r\n"
                     + "if not defined DSH_NODE set \"DSH_NODE=node\"\r\n"
-                    + "\"%DSH_NODE%\" \"%DSH_HOME%\\dsh-runtime\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js\" %*\r\n"
+                    + "\"%DSH_NODE%\" \"%DSH_LAUNCHER_HOME%\\dsh-runtime\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js\" %*\r\n"
                     + "exit /b %ERRORLEVEL%\r\n";
                 WriteFileIfChanged(Path.Combine(binDir, "dsh.cmd"), cmd);
-                string ps1 = "$dshHome = Join-Path $env:LOCALAPPDATA 'DeepSeekLauncher'\r\n"
-                    + "$node = Get-ChildItem (Join-Path $dshHome 'node-v*-win-x64\\node.exe') -ErrorAction SilentlyContinue | Select-Object -Last 1\r\n"
-                    + "$binJs = Join-Path $dshHome 'dsh-runtime\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js'\r\n"
+                string ps1 = "$launcherHome = Join-Path $env:LOCALAPPDATA 'DeepSeekLauncher'\r\n"
+                    + "$node = Get-ChildItem (Join-Path $launcherHome 'node-v*-win-x64\\node.exe') -ErrorAction SilentlyContinue | Select-Object -Last 1\r\n"
+                    + "$binJs = Join-Path $launcherHome 'dsh-runtime\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js'\r\n"
                     + "if ($node) { & $node.FullName $binJs @args } else { & node $binJs @args }\r\n"
                     + "exit $LASTEXITCODE\r\n";
                 WriteFileIfChanged(Path.Combine(binDir, "dsh.ps1"), ps1);
