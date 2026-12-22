@@ -25,7 +25,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.0";
+        private const string LauncherVersion = "1.0.1";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -142,6 +142,7 @@ namespace DshLauncher
             timer.Tick += delegate { RefreshStatus(); PumpLog(); PeriodicUpdateCheck(); };
             Shown += delegate
             {
+                EnsurePathShim();
                 RefreshStatus();
                 timer.Start();
                 if (startHidden) Hide();
@@ -499,6 +500,7 @@ namespace DshLauncher
             declinedDshVersion = null;
             SaveSettings();
             Log("DSH 已切换到 " + (InstalledDshVersion() ?? target));
+            EnsurePathShim();
             UpdateVersionLabel();
             RefreshRollbackButton();
             if (wasRunning) DoStart();
@@ -737,7 +739,9 @@ namespace DshLauncher
         {
             string found = FirstExisting(BinJsCandidates(true));
             if (found != null) return found;
-            return FindInPath("dsh.cmd");
+            string cmd = FindInPath("dsh.cmd");
+            if (cmd != null && string.Equals(Path.GetDirectoryName(Path.GetFullPath(cmd)), Path.GetFullPath(ShimBinDir()).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return null;
+            return cmd;
         }
 
         private string WorkspaceDir()
@@ -757,6 +761,69 @@ namespace DshLauncher
         private string RuntimeBinJs()
         {
             return Path.Combine(DshRuntimeDir(), "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js");
+        }
+
+        private string ShimBinDir()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekLauncher", "bin");
+        }
+
+        // 在 PATH 里放 dsh 转发脚本（和 npm 全局安装生成的同类），指向启动器
+        // 管理的运行时。这样终端和 CC GUI 这类按 PATH 检测的工具能识别到
+        // 启动器这份 DSH，系统里仍然只有一份。只在托管运行时存在时生成，
+        // 避免盖住用户自己全局装的 dsh。
+        private void EnsurePathShim()
+        {
+            try
+            {
+                if (!File.Exists(RuntimeBinJs())) return;
+                string binDir = ShimBinDir();
+                Directory.CreateDirectory(binDir);
+                string cmd = "@echo off\r\n"
+                    + "setlocal\r\n"
+                    + "set \"DSH_HOME=%LOCALAPPDATA%\\DeepSeekLauncher\"\r\n"
+                    + "for /d %%D in (\"%DSH_HOME%\\node-v*-win-x64\") do set \"DSH_NODE=%%D\\node.exe\"\r\n"
+                    + "if not defined DSH_NODE set \"DSH_NODE=node\"\r\n"
+                    + "\"%DSH_NODE%\" \"%DSH_HOME%\\dsh-runtime\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js\" %*\r\n"
+                    + "exit /b %ERRORLEVEL%\r\n";
+                WriteFileIfChanged(Path.Combine(binDir, "dsh.cmd"), cmd);
+                string ps1 = "$dshHome = Join-Path $env:LOCALAPPDATA 'DeepSeekLauncher'\r\n"
+                    + "$node = Get-ChildItem (Join-Path $dshHome 'node-v*-win-x64\\node.exe') -ErrorAction SilentlyContinue | Select-Object -Last 1\r\n"
+                    + "$binJs = Join-Path $dshHome 'dsh-runtime\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js'\r\n"
+                    + "if ($node) { & $node.FullName $binJs @args } else { & node $binJs @args }\r\n"
+                    + "exit $LASTEXITCODE\r\n";
+                WriteFileIfChanged(Path.Combine(binDir, "dsh.ps1"), ps1);
+                AddToUserPath(binDir);
+            }
+            catch (Exception ex) { Log("生成 dsh 命令入口失败：" + ex.Message); }
+        }
+
+        private void WriteFileIfChanged(string path, string content)
+        {
+            try
+            {
+                if (File.Exists(path) && File.ReadAllText(path) == content) return;
+            }
+            catch { }
+            File.WriteAllText(path, content, new UTF8Encoding(false));
+        }
+
+        private void AddToUserPath(string dir)
+        {
+            string userPath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User) ?? "";
+            string[] parts = userPath.Split(new char[] { ';' });
+            foreach (string part in parts)
+            {
+                if (string.Equals(part.Trim().TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
+            }
+            string newPath = userPath.Length == 0 ? dir : (userPath.EndsWith(";") ? userPath + dir : userPath + ";" + dir);
+            Environment.SetEnvironmentVariable("PATH", newPath, EnvironmentVariableTarget.User);
+            string procPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+            if (procPath.IndexOf(dir, StringComparison.OrdinalIgnoreCase) < 0)
+                Environment.SetEnvironmentVariable("PATH", dir + ";" + procPath);
+            IntPtr result;
+            Native.SendMessageTimeout(new IntPtr(0xffff), 0x001A, IntPtr.Zero, "Environment", 0x0002, 3000, out result);
+            Log("已把 dsh 命令入口加入 PATH：" + dir + "（新开的终端和工具即可识别）");
         }
 
         private bool TryParseVersion(string s, out int major, out int minor, out int patch)
@@ -1124,6 +1191,7 @@ namespace DshLauncher
                 if (TryInstallDsh(nodeExe, registries[i]))
                 {
                     Log("DSH " + (InstalledDshVersion() ?? "") + " 已自动安装到 " + DshRuntimeDir());
+                    EnsurePathShim();
                     return true;
                 }
                 if (i + 1 < registries.Count) Log("该源安装失败，换下一个源重试…");
@@ -2707,6 +2775,8 @@ namespace DshLauncher
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, int Msg, IntPtr wParam, string lParam, int fuFlags, int uTimeout, out IntPtr lpdwResult);
     }
     static class Program
     {
