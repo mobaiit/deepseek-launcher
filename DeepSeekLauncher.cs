@@ -1649,7 +1649,8 @@ namespace DshLauncher
         // 查启动器最新版。返回 false 表示没查到（网络失败等）。
         // 先走 github.com 的 latest 跳转拿版本号，不受 api.github.com
         // 未登录限流（60 次/小时/IP，代理共享出口很容易被打满返回 403）影响；
-        // 跳转拿不到时再退回 API（API 还能拿到附件 sha 做同版本校验）。
+        // 跳转拿到版本号后仍尽力调 API 补附件 sha（同版本换附件靠它发现）；
+        // API 被限流时不影响版本号检查。
         private bool FetchLauncherUpdate(out string latest, out string downloadUrl, out string remoteSha, bool manual)
         {
             latest = null;
@@ -1671,7 +1672,6 @@ namespace DshLauncher
                     {
                         latest = tm.Groups[1].Value;
                         downloadUrl = "https://github.com/mobaiit/deepseek-launcher/releases/download/v" + latest + "/DeepSeekLauncher.exe";
-                        return true;
                     }
                 }
             }
@@ -1698,8 +1698,13 @@ namespace DshLauncher
             }
             catch (Exception ex)
             {
-                if (manual) Log("检查启动器更新失败：" + ex.Message);
-                return false;
+                // 跳转已拿到版本号时，API 失败（多为限流 403）不算检查失败，
+                // 只是这次拿不到附件 sha，同版本附件同步等下次 API 可用时再说。
+                if (latest == null)
+                {
+                    if (manual) Log("检查启动器更新失败：" + ex.Message);
+                    return false;
+                }
             }
             return latest != null && downloadUrl != null;
         }
