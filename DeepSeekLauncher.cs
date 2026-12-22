@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -636,6 +637,13 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnCopyRemote);
 
+            Button btnCheckLan = new Button();
+            btnCheckLan.Text = "检测访问";
+            btnCheckLan.Location = new Point(150, 152);
+            btnCheckLan.Size = new Size(124, 28);
+            btnCheckLan.Click += delegate { CheckLanAccess(); };
+            pageRemote.Controls.Add(btnCheckLan);
+
             Label lblLanIp = MakeRemoteLabel("局域网地址：", 196, false);
             lblLanIp.Size = new Size(90, 20);
             cmbLanIp = new ComboBox();
@@ -768,6 +776,167 @@ namespace DshLauncher
         private string LanUrl()
         {
             return string.IsNullOrEmpty(lanIp) ? null : "http://" + lanIp + ":" + port;
+        }
+
+        private void CheckLanAccess()
+        {
+            string url = LanUrl();
+            bool dsh = IsListening();
+            bool listening = lanForwarding && LanListenerAlive();
+            string probe;
+            bool probeOk = false;
+            if (url != null && listening)
+            {
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url + "/");
+                    req.Timeout = 5000;
+                    req.UserAgent = "DeepSeekLauncher";
+                    req.Proxy = null;
+                    try
+                    {
+                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                        {
+                            probe = "正常（HTTP " + (int)resp.StatusCode + "）";
+                            probeOk = true;
+                        }
+                    }
+                    catch (WebException wex)
+                    {
+                        if (wex.Response != null)
+                        {
+                            using (HttpWebResponse resp = (HttpWebResponse)wex.Response)
+                            {
+                                probe = "有响应（HTTP " + (int)resp.StatusCode + "）";
+                                probeOk = true;
+                            }
+                        }
+                        else probe = "失败：" + wex.Message;
+                    }
+                }
+                catch (Exception ex) { probe = "失败：" + ex.Message; }
+            }
+            else
+            {
+                probe = listening ? "未测试（没有局域网地址）" : "未测试（转发未监听）";
+            }
+            string fw = CheckFirewallStatus();
+            bool fwOk = fw.StartsWith("已放行") || fw.StartsWith("未启用");
+            bool allOk = dsh && listening && probeOk && fwOk;
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("局域网访问检测");
+            sb.AppendLine();
+            sb.AppendLine("DSH 服务：" + (dsh ? "运行中" : "未运行"));
+            sb.AppendLine("局域网转发：" + (listening ? "监听 " + (url ?? "") : "未监听"));
+            sb.AppendLine("本机经局域网地址访问：" + probe);
+            sb.AppendLine("Windows 防火墙：" + fw);
+            sb.AppendLine();
+            if (url != null) sb.AppendLine("手机请连同一个 Wi-Fi 后打开：" + url + "/");
+            if (allOk) sb.AppendLine("本机链路正常。若手机仍打不开，请检查路由器 AP 隔离/访客网络隔离，以及手机是否走了代理或 VPN。");
+            else sb.AppendLine("存在异常项，请先按上面的提示处理（开启局域网访问、启动 DSH，或放行 Windows 防火墙）。");
+            MessageBox.Show(this, sb.ToString(), "检测访问", MessageBoxButtons.OK, allOk ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+
+        private bool LanListenerAlive()
+        {
+            if (string.IsNullOrEmpty(lanIp)) return false;
+            try
+            {
+                IPAddress ip = IPAddress.Parse(lanIp);
+                foreach (IPEndPoint ep in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
+                    if (ep.Port == port && ep.Address.Equals(ip)) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        private string CheckFirewallStatus()
+        {
+            try
+            {
+                Type t = Type.GetTypeFromProgID("HNetCfg.FwPolicy2");
+                if (t == null) return "无法检测（找不到 Windows 防火墙接口）";
+                object fw = Activator.CreateInstance(t);
+                int profiles = Convert.ToInt32(t.InvokeMember("CurrentProfileTypes", BindingFlags.GetProperty, null, fw, null));
+                string pname = (profiles & 1) != 0 ? "域" : ((profiles & 2) != 0 ? "专用" : ((profiles & 4) != 0 ? "公用" : "未知"));
+                bool enabled = false;
+                foreach (int p in new int[] { 1, 2, 4 })
+                {
+                    if ((profiles & p) == 0) continue;
+                    object ev = t.InvokeMember("FirewallEnabled", BindingFlags.GetProperty, null, fw, new object[] { p });
+                    if (Convert.ToBoolean(ev)) { enabled = true; break; }
+                }
+                if (!enabled) return "未启用（不拦截，当前网络：" + pname + "）";
+                object rules = t.InvokeMember("Rules", BindingFlags.GetProperty, null, fw, null);
+                bool allow = false, block = false;
+                string blockName = null;
+                string exe = Application.ExecutablePath;
+                foreach (object r in (System.Collections.IEnumerable)rules)
+                {
+                    try
+                    {
+                        Type rt = r.GetType();
+                        if (!Convert.ToBoolean(rt.InvokeMember("Enabled", BindingFlags.GetProperty, null, r, null))) continue;
+                        if (Convert.ToInt32(rt.InvokeMember("Direction", BindingFlags.GetProperty, null, r, null)) != 1) continue;
+                        int ruleProfiles = Convert.ToInt32(rt.InvokeMember("Profiles", BindingFlags.GetProperty, null, r, null));
+                        if ((ruleProfiles & profiles) == 0) continue;
+                        int protocol = Convert.ToInt32(rt.InvokeMember("Protocol", BindingFlags.GetProperty, null, r, null));
+                        if (protocol != 6 && protocol != 256) continue;
+                        string localPorts = Convert.ToString(rt.InvokeMember("LocalPorts", BindingFlags.GetProperty, null, r, null));
+                        if (!FirewallPortMatches(localPorts, port)) continue;
+                        string app = Convert.ToString(rt.InvokeMember("ApplicationName", BindingFlags.GetProperty, null, r, null));
+                        if (!string.IsNullOrEmpty(app) && !string.Equals(app.Trim(), exe, StringComparison.OrdinalIgnoreCase)) continue;
+                        string remote = Convert.ToString(rt.InvokeMember("RemoteAddresses", BindingFlags.GetProperty, null, r, null));
+                        if (!FirewallRemoteMatches(remote)) continue;
+                        int action = Convert.ToInt32(rt.InvokeMember("Action", BindingFlags.GetProperty, null, r, null));
+                        if (action == 0)
+                        {
+                            block = true;
+                            blockName = Convert.ToString(rt.InvokeMember("Name", BindingFlags.GetProperty, null, r, null));
+                        }
+                        else if (action == 1) allow = true;
+                    }
+                    catch { }
+                }
+                if (block) return "被阻止（命中阻止规则：" + (blockName ?? "未知") + "；当前网络：" + pname + "）";
+                if (allow) return "已放行（当前网络：" + pname + "）";
+                return "未找到放行规则（可能被默认拦截；当前网络：" + pname + "）";
+            }
+            catch (Exception ex) { return "检测失败：" + ex.Message; }
+        }
+
+        private static bool FirewallPortMatches(string ports, int p)
+        {
+            if (string.IsNullOrEmpty(ports)) return true;
+            string s = ports.Trim();
+            if (s == "*" || s.Equals("Any", StringComparison.OrdinalIgnoreCase)) return true;
+            foreach (string part in s.Split(','))
+            {
+                string x = part.Trim();
+                int dash = x.IndexOf('-');
+                if (dash > 0)
+                {
+                    int a, b;
+                    if (int.TryParse(x.Substring(0, dash), out a) && int.TryParse(x.Substring(dash + 1), out b) && p >= a && p <= b) return true;
+                }
+                else
+                {
+                    int v;
+                    if (int.TryParse(x, out v) && v == p) return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool FirewallRemoteMatches(string remote)
+        {
+            if (string.IsNullOrEmpty(remote)) return true;
+            foreach (string part in remote.Split(','))
+            {
+                string s = part.Trim();
+                if (s == "*" || s.Equals("Any", StringComparison.OrdinalIgnoreCase) || s.Equals("LocalSubnet", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
         }
 
         private string LocalOpenUrl()
@@ -3696,6 +3865,7 @@ namespace DshLauncher
                 }
                 catch (Exception ex) { extra = "lanHttp=ERR " + ex.Message + "\r\n"; }
             }
+            extra += "firewall=" + CheckFirewallStatus() + "\r\n";
             File.WriteAllText(outFile, "listening=" + IsListening() + "\r\nurl=" + currentUrl + "\r\nlanUrl=" + (LanUrl() ?? "") + "\r\nforwarding=" + lanForwarding + "\r\n" + extra);
             DoStop();
             File.AppendAllText(outFile, "after=" + IsListening() + "\r\n");
