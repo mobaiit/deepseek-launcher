@@ -1,6 +1,6 @@
 # DeepSeek 启动器
 
-一个约 107 KB 的 Windows 单文件启动器，用来一键 **启动 / 重启 / 关闭** DSH（DeepSeek Harness）Web 服务。没装 DSH 时会自动装好，之后也能自己更新和切换版本。
+一个约 116 KB 的 Windows 单文件启动器，用来一键 **启动 / 重启 / 关闭** DSH（DeepSeek Harness）Web 服务。没装 DSH 时会自动装好，之后也能自己更新和切换版本。
 
 ![screenshot](screenshot.png)
 
@@ -32,7 +32,7 @@
 
 ## 更新与切换版本
 
-启动时和每 6 小时检查一次新版，DSH 查 npm 的 `latest`，启动器查 GitHub Release。两个自动更新开关分开设置，在设置页：
+启动时和每 6 小时检查一次新版，DSH 查 npm 的 `latest`，启动器查 GitHub Release（先走 `releases/latest` 跳转拿版本号，不受 GitHub API 未登录限流影响；再尽力调 API 补附件 sha，同版本号换附件也能发现，API 被限流时只按版本号判断）。两个自动更新开关分开设置，在设置页：
 
 - **自动更新启动器**（默认开启）：和 GitHub 最新版不一致就静默下载替换并自动重启，不弹窗（版本号重置、最新版比当前低时也会切过去）；关掉后只在界面和日志提示
 - **自动更新 DeepSeek Harness**（默认关闭）：关闭时只提示有新版，不自动安装；开启后检测到新版会弹窗问立即更新还是取消，取消表示本次检查不更新，本次运行不再提示该版本
@@ -94,6 +94,7 @@ DSH 更新先装到临时目录验证成功再替换，失败保留旧版；立�
 
 - **点「关闭」提示「无法结束 PID」**：DSH 进程若以管理员身份运行，普通权限结束不了；启动器会自动请求 UAC 提权，允许即可
 - **启动报 `ETARGET ... @deepseek-ai/dsh@*`**：用 `npx -y @deepseek-ai/dsh` 裸包名拉取时，本机 npm 源的元数据缺 `latest` 标签会退到 `@*` 范围，而 DSH 全是 rc 预发布版匹配不上。本启动器改为自动安装并写死 `@latest` 标签、指定 npm 源，不走这条路
+- **CC GUI 能识别 DSH，但接管启动器启动的宿主报 404**：识别靠 PATH 里的 `dsh.cmd` 转发脚本，这部分正常；接管时 CC GUI 调用的是它预期的接口，与当前 DSH 版本对不上属于插件与 DSH 的协议兼容问题，启动器这边无法处理。等 CC GUI 更新适配后再试，或让 CC GUI 自己启动宿主
 - **启动报 `EPERM ... cordis.yml`**：exe 所在目录若被设置了低完整性级别（Low integrity，常见于某些沙箱工作区），从该目录启动的 exe 也会以低权限运行，写不了 `%USERPROFILE%\.dsh`。把 exe 复制到桌面或其他普通目录再运行，或执行 `icacls DeepSeekLauncher.exe /setintegritylevel Medium`
 
 ## 从源码构建
