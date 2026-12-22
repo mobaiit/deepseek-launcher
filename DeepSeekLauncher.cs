@@ -25,7 +25,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.2";
+        private const string LauncherVersion = "1.0.1";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -1647,6 +1647,9 @@ namespace DshLauncher
         }
 
         // 查启动器最新版。返回 false 表示没查到（网络失败等）。
+        // 先走 github.com 的 latest 跳转拿版本号，不受 api.github.com
+        // 未登录限流（60 次/小时/IP，代理共享出口很容易被打满返回 403）影响；
+        // 跳转拿不到时再退回 API（API 还能拿到附件 sha 做同版本校验）。
         private bool FetchLauncherUpdate(out string latest, out string downloadUrl, out string remoteSha, bool manual)
         {
             latest = null;
@@ -1654,10 +1657,33 @@ namespace DshLauncher
             remoteSha = null;
             try
             {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://github.com/mobaiit/deepseek-launcher/releases/latest");
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                req.UserAgent = "DeepSeekLauncher";
+                req.AllowAutoRedirect = false;
+                using (WebResponse resp = req.GetResponse())
+                {
+                    string loc = resp.Headers["Location"] ?? "";
+                    Match tm = Regex.Match(loc, @"/releases/tag/v?([^/]+)$");
+                    if (tm.Success)
+                    {
+                        latest = tm.Groups[1].Value;
+                        downloadUrl = "https://github.com/mobaiit/deepseek-launcher/releases/download/v" + latest + "/DeepSeekLauncher.exe";
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (manual) Log("跳转方式检查启动器更新失败，改用 API：" + ex.Message);
+            }
+            try
+            {
                 string json = HttpGet("https://api.github.com/repos/mobaiit/deepseek-launcher/releases/latest", "application/vnd.github+json", 8000);
                 Match tm = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
                 if (tm.Success) latest = tm.Groups[1].Value;
-                // exe 附件的 digest 和下载地址在同一个 asset 对象里，digest 在前。
                 Match dm = Regex.Match(json, "\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]{64})\"[\\s\\S]{0,600}?\"browser_download_url\"\\s*:\\s*\"([^\"]+/DeepSeekLauncher\\.exe)\"");
                 if (dm.Success)
                 {
