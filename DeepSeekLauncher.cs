@@ -128,8 +128,8 @@ namespace DshLauncher
             Controls.Add(side);
 
             btnNavStatus = MakeNav(side, "Harness 状态", 20);
-            btnNavSettings = MakeNav(side, "设置", 64);
-            btnNavRemote = MakeNav(side, "远程访问", 108);
+            btnNavRemote = MakeNav(side, "远程访问", 64);
+            btnNavSettings = MakeNav(side, "设置", 108);
             btnNavAbout = MakeNav(side, "关于", 152);
 
             pageStatus = new Panel();
