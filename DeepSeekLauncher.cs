@@ -34,8 +34,8 @@ namespace DshLauncher
         private Label lblVersion;
         private PictureBox picLogo;
         private LinkLabel lblQq;
-        private Button btnNavStatus, btnNavSettings, btnNavAbout;
-        private Panel pageStatus, pageSettings, pageAbout;
+        private Button btnNavStatus, btnNavSettings, btnNavRemote, btnNavAbout;
+        private Panel pageStatus, pageSettings, pageRemote, pageAbout;
         private System.Windows.Forms.Timer timer;
         private string currentUrl;
         private int cachedPid = 0;
@@ -57,6 +57,29 @@ namespace DshLauncher
         private bool setWatchdog = true;
         private bool setAutoUpdateDsh = false;
         private bool setAutoUpdateLauncher = true;
+        // 远程访问（随机隧道 + 认证插件 + Webhook 通知），默认关。
+        private bool setRemoteEnabled = false;
+        private string notifyPreset = "Bark";
+        private string notifyUrl = "";
+        private string notifyBody = "";
+        private Process tunnelProc = null;
+        private string tunnelUrl = null;
+        private string tunnelHost = null;
+        private string lastNotifiedUrl = null;
+        private bool remoteArgsBroken = false;
+        private int tunnelFails = 0;
+        private DateTime tunnelNextRetry = DateTime.MinValue;
+        private bool tunnelRateLimited = false;
+        private string tunnelLastError = null;
+        private Label lblRemoteStatus;
+        private Label lblRemoteUrl;
+        private Label lblPluginStatus;
+        private Label lblNotifyHint;
+        private Button btnPlugin;
+        private ComboBox cmbNotify;
+        private TextBox txtNotifyUrl;
+        private TextBox txtNotifyBody;
+        private ToggleSwitch tsRemote;
         private string availableDshVersion = null;
         private string availableLauncherVersion = null;
         private string declinedDshVersion = null;
@@ -103,7 +126,8 @@ namespace DshLauncher
 
             btnNavStatus = MakeNav(side, "Harness 状态", 20);
             btnNavSettings = MakeNav(side, "设置", 64);
-            btnNavAbout = MakeNav(side, "关于", 108);
+            btnNavRemote = MakeNav(side, "远程访问", 108);
+            btnNavAbout = MakeNav(side, "关于", 152);
 
             pageStatus = new Panel();
             pageStatus.Dock = DockStyle.Fill;
@@ -114,6 +138,11 @@ namespace DshLauncher
             pageSettings.BackColor = Color.FromArgb(250, 251, 252);
             pageSettings.Visible = false;
             content.Controls.Add(pageSettings);
+            pageRemote = new Panel();
+            pageRemote.Dock = DockStyle.Fill;
+            pageRemote.BackColor = Color.FromArgb(250, 251, 252);
+            pageRemote.Visible = false;
+            content.Controls.Add(pageRemote);
             pageAbout = new Panel();
             pageAbout.Dock = DockStyle.Fill;
             pageAbout.BackColor = Color.FromArgb(250, 251, 252);
@@ -122,6 +151,7 @@ namespace DshLauncher
 
             BuildStatusPage();
             BuildSettingsPage();
+            BuildRemotePage();
             BuildAboutPage();
             ShowPage(0);
 
@@ -139,7 +169,7 @@ namespace DshLauncher
 
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 2000;
-            timer.Tick += delegate { RefreshStatus(); PumpLog(); PeriodicUpdateCheck(); };
+            timer.Tick += delegate { RefreshStatus(); PumpLog(); PeriodicUpdateCheck(); TunnelWatchdog(); };
             Shown += delegate
             {
                 EnsurePathShim();
@@ -147,6 +177,7 @@ namespace DshLauncher
                 timer.Start();
                 if (startHidden) Hide();
                 if (setAutoStartDsh && !IsListening()) DoStart();
+                else if (setRemoteEnabled && IsListening() && tunnelUrl == null) RestartForRemote();
                 if (ShowSettingsOnStart) StartPage = 1;
                 if (StartPage > 0) ShowPage(StartPage);
             };
@@ -161,6 +192,7 @@ namespace DshLauncher
             };
             FormClosed += delegate
             {
+                StopTunnel();
                 timer.Stop();
                 if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
             };
@@ -182,7 +214,8 @@ namespace DshLauncher
             {
                 if (b == btnNavStatus) ShowPage(0);
                 else if (b == btnNavSettings) ShowPage(1);
-                else ShowPage(2);
+                else if (b == btnNavRemote) ShowPage(2);
+                else ShowPage(3);
             };
             side.Controls.Add(b);
             return b;
@@ -202,10 +235,13 @@ namespace DshLauncher
         {
             pageStatus.Visible = index == 0;
             pageSettings.Visible = index == 1;
-            pageAbout.Visible = index == 2;
+            pageRemote.Visible = index == 2;
+            pageAbout.Visible = index == 3;
             btnNavStatus.BackColor = index == 0 ? Color.White : Color.FromArgb(240, 241, 244);
             btnNavSettings.BackColor = index == 1 ? Color.White : Color.FromArgb(240, 241, 244);
-            btnNavAbout.BackColor = index == 2 ? Color.White : Color.FromArgb(240, 241, 244);
+            btnNavRemote.BackColor = index == 2 ? Color.White : Color.FromArgb(240, 241, 244);
+            btnNavAbout.BackColor = index == 3 ? Color.White : Color.FromArgb(240, 241, 244);
+            if (index == 2) RefreshRemoteUi();
         }
 
         private void BuildStatusPage()
@@ -506,7 +542,7 @@ namespace DshLauncher
             if (wasRunning) DoStart();
         }
 
-        private void AddToggle(Panel page, string titleText, string desc, int y, bool initial, Action<bool> changed)
+        private ToggleSwitch AddToggle(Panel page, string titleText, string desc, int y, bool initial, Action<bool> changed)
         {
             Panel card = new Panel();
             card.Location = new Point(16, y);
@@ -541,6 +577,798 @@ namespace DshLauncher
             ts.Checked = initial;
             ts.CheckedChanged += delegate { changed(ts.Checked); };
             card.Controls.Add(ts);
+            return ts;
+        }
+
+        // ---------- 远程访问：随机隧道 + 认证插件 + Webhook 通知 ----------
+
+        private const string RemotePluginSpec = "@xgone/dsh-remote@0.4.5";
+        private static readonly string[] NotifyPresets = new string[] { "Bark", "ntfy", "Telegram", "Discord", "飞书", "钉钉", "企业微信", "Server酱", "自定义" };
+
+        private Label MakeRemoteLabel(string text, int y, bool bold)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.AutoSize = false;
+            l.Size = new Size(402, 20);
+            l.Location = new Point(16, y);
+            if (bold) l.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
+            pageRemote.Controls.Add(l);
+            return l;
+        }
+
+        private void BuildRemotePage()
+        {
+            Label title = new Label();
+            title.Text = "远程访问";
+            title.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+            title.AutoSize = true;
+            title.Location = new Point(16, 14);
+            pageRemote.Controls.Add(title);
+
+            tsRemote = AddToggle(pageRemote, "开启远程访问", "随机隧道 + 账号密码登录，地址变化自动推送通知", 44, setRemoteEnabled,
+                delegate(bool v) { OnRemoteToggle(v); });
+
+            lblRemoteStatus = MakeRemoteLabel("隧道状态：未开启", 108, true);
+            lblRemoteUrl = MakeRemoteLabel("", 130, false);
+            lblRemoteUrl.ForeColor = Color.FromArgb(0, 100, 200);
+            Button btnCopyRemote = new Button();
+            btnCopyRemote.Text = "复制远程地址";
+            btnCopyRemote.Location = new Point(16, 152);
+            btnCopyRemote.Size = new Size(124, 28);
+            btnCopyRemote.Click += delegate
+            {
+                if (tunnelUrl == null) { Log("远程地址还没生成"); return; }
+                try { Clipboard.SetText(tunnelUrl); Log("已复制远程地址"); } catch { }
+            };
+            pageRemote.Controls.Add(btnCopyRemote);
+
+            lblPluginStatus = MakeRemoteLabel("认证插件：检测中…", 192, true);
+            lblPluginStatus.Size = new Size(270, 20);
+            btnPlugin = new Button();
+            btnPlugin.Text = "安装认证插件";
+            btnPlugin.Location = new Point(294, 188);
+            btnPlugin.Size = new Size(124, 28);
+            btnPlugin.Click += delegate
+            {
+                if (PluginInstalled()) RemovePlugin(); else InstallPlugin();
+            };
+            pageRemote.Controls.Add(btnPlugin);
+
+            MakeRemoteLabel("地址变化通知", 228, true);
+            cmbNotify = new ComboBox();
+            cmbNotify.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbNotify.Location = new Point(16, 252);
+            cmbNotify.Size = new Size(110, 24);
+            foreach (string p in NotifyPresets) cmbNotify.Items.Add(p);
+            cmbNotify.SelectedItem = notifyPreset;
+            if (cmbNotify.SelectedIndex < 0) cmbNotify.SelectedIndex = 0;
+            cmbNotify.SelectedIndexChanged += delegate
+            {
+                notifyPreset = Convert.ToString(cmbNotify.SelectedItem);
+                SaveSettings();
+                RefreshNotifyHint();
+            };
+            pageRemote.Controls.Add(cmbNotify);
+
+            txtNotifyUrl = new TextBox();
+            txtNotifyUrl.Location = new Point(134, 252);
+            txtNotifyUrl.Size = new Size(284, 24);
+            txtNotifyUrl.Text = notifyUrl;
+            txtNotifyUrl.Leave += delegate { notifyUrl = txtNotifyUrl.Text.Trim(); SaveSettings(); };
+            pageRemote.Controls.Add(txtNotifyUrl);
+
+            txtNotifyBody = new TextBox();
+            txtNotifyBody.Location = new Point(16, 282);
+            txtNotifyBody.Size = new Size(402, 24);
+            txtNotifyBody.Text = notifyBody;
+            txtNotifyBody.Leave += delegate { notifyBody = txtNotifyBody.Text; SaveSettings(); };
+            pageRemote.Controls.Add(txtNotifyBody);
+
+            lblNotifyHint = MakeRemoteLabel("", 312, false);
+            lblNotifyHint.Size = new Size(402, 36);
+            lblNotifyHint.ForeColor = Color.Gray;
+            lblNotifyHint.Font = new Font("Microsoft YaHei UI", 8.5f);
+
+            Button btnNotifySave = new Button();
+            btnNotifySave.Text = "保存通知设置";
+            btnNotifySave.Location = new Point(16, 354);
+            btnNotifySave.Size = new Size(124, 28);
+            btnNotifySave.Click += delegate
+            {
+                notifyUrl = txtNotifyUrl.Text.Trim();
+                notifyBody = txtNotifyBody.Text;
+                SaveSettings();
+                Log("通知设置已保存");
+            };
+            pageRemote.Controls.Add(btnNotifySave);
+
+            Button btnNotifyTest = new Button();
+            btnNotifyTest.Text = "发送测试通知";
+            btnNotifyTest.Location = new Point(150, 354);
+            btnNotifyTest.Size = new Size(124, 28);
+            btnNotifyTest.Click += delegate
+            {
+                notifyUrl = txtNotifyUrl.Text.Trim();
+                notifyBody = txtNotifyBody.Text;
+                SaveSettings();
+                SendNotifyAsync("DSH 启动器测试通知\n远程地址：" + (tunnelUrl ?? "（隧道未开启）"), tunnelUrl ?? "");
+            };
+            pageRemote.Controls.Add(btnNotifyTest);
+
+            RefreshNotifyHint();
+            RefreshRemoteUi();
+        }
+
+        private void RefreshNotifyHint()
+        {
+            if (lblNotifyHint == null) return;
+            txtNotifyBody.Visible = notifyPreset == "自定义";
+            string hint;
+            if (notifyPreset == "Bark") hint = "填 Bark 地址，如 https://api.day.app/你的Key/DSH远程/{url}（{url} 会替换成隧道地址）";
+            else if (notifyPreset == "ntfy") hint = "填 ntfy 地址，如 https://ntfy.sh/你的主题名";
+            else if (notifyPreset == "Telegram") hint = "填 Telegram 机器人 sendMessage 地址，并带上 chat_id 参数";
+            else if (notifyPreset == "Discord") hint = "填 Discord 频道的 Webhook 地址";
+            else if (notifyPreset == "飞书" || notifyPreset == "钉钉" || notifyPreset == "企业微信") hint = "填群机器人的 Webhook 地址";
+            else if (notifyPreset == "Server酱") hint = "填 Server酱的 .send 地址（带 SendKey）";
+            else hint = "填任意 Webhook 地址；下方请求体模板里 {msg} 是通知文本，{url} 是隧道地址";
+            lblNotifyHint.Text = hint;
+        }
+
+        private void RefreshRemoteUi()
+        {
+            if (lblRemoteStatus == null) return;
+            if (!setRemoteEnabled) lblRemoteStatus.Text = "隧道状态：未开启";
+            else if (tunnelUrl != null) lblRemoteStatus.Text = "隧道状态：运行中";
+            else if (tunnelRateLimited && tunnelNextRetry > DateTime.Now)
+                lblRemoteStatus.Text = "隧道状态：被 Cloudflare 限流（429），" + tunnelNextRetry.ToString("HH:mm") + " 自动重试";
+            else lblRemoteStatus.Text = "隧道状态：未启动（启动 DSH 时自动开启）";
+            lblRemoteUrl.Text = tunnelUrl ?? "";
+            string ver = PluginVersion();
+            lblPluginStatus.Text = ver != null ? "认证插件：已安装 " + ver : "认证插件：未安装";
+            btnPlugin.Text = ver != null ? "卸载认证插件" : "安装认证插件";
+        }
+
+        private void OnRemoteToggle(bool v)
+        {
+            if (busy) { tsRemote.Checked = setRemoteEnabled; return; }
+            if (v)
+            {
+                if (!PluginInstalled())
+                {
+                    if (MessageBox.Show("远程访问需要认证插件 dsh-remote（账号密码登录，锁定版本 0.4.5）。\n\n是否现在安装？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    {
+                        tsRemote.Checked = false;
+                        return;
+                    }
+                    if (!InstallPlugin()) { tsRemote.Checked = false; return; }
+                }
+                setRemoteEnabled = true;
+                remoteArgsBroken = false;
+                tunnelFails = 0;
+                tunnelNextRetry = DateTime.MinValue;
+                tunnelRateLimited = false;
+                SaveSettings();
+                Log("远程访问已开启");
+                if (IsListening())
+                {
+                    if (MessageBox.Show("DSH 正在运行，开启远程需要重启 DSH 才能生效（当前会话会断开）。\n\n是否现在重启？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                        RestartForRemote();
+                    else
+                        Log("远程将在下次启动 DSH 时生效");
+                }
+                else DoStart();
+            }
+            else
+            {
+                setRemoteEnabled = false;
+                SaveSettings();
+                StopTunnel();
+                Log("远程访问已关闭，DSH 本地运行不受影响");
+            }
+            RefreshRemoteUi();
+        }
+
+        private void RestartForRemote()
+        {
+            if (busy) return;
+            if (IsListening()) DoStop();
+            DoStart();
+        }
+
+        private string RemoteArgs()
+        {
+            if (!setRemoteEnabled || tunnelHost == null || remoteArgsBroken) return "";
+            return " --trusted-host " + tunnelHost + " --public-url https://" + tunnelHost + "/";
+        }
+
+        private string CloudflaredPath()
+        {
+            return Path.Combine(LauncherDataDir(), "cloudflared.exe");
+        }
+
+        private string EnsureCloudflared()
+        {
+            string exe = CloudflaredPath();
+            try
+            {
+                if (File.Exists(exe) && new FileInfo(exe).Length > 10 * 1024 * 1024) return exe;
+            }
+            catch { }
+            string inPath = FindInPath("cloudflared.exe");
+            if (inPath != null) return inPath;
+            Log("首次开启远程，下载 cloudflared（约 53 MB）…");
+            SetStatus("状态：正在下载 cloudflared…");
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+                string tmp = exe + ".tmp";
+                string dl = "https://github.com/cloudflare/cloudflared/releases/latest/download/"
+                    + "cloudflared-windows-amd64.exe";
+                using (WebClient wc = new WebClient())
+                {
+                    int lastPct = -1;
+                    wc.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs e)
+                    {
+                        if (e.ProgressPercentage >= lastPct + 10)
+                        {
+                            lastPct = e.ProgressPercentage;
+                            Log("cloudflared 下载进度 " + e.ProgressPercentage + "%");
+                        }
+                    };
+                    wc.DownloadFile(new Uri(dl), tmp);
+                }
+                if (!File.Exists(tmp) || new FileInfo(tmp).Length < 10 * 1024 * 1024)
+                {
+                    Log("cloudflared 下载不完整");
+                    try { File.Delete(tmp); } catch { }
+                    return null;
+                }
+                if (File.Exists(exe)) File.Delete(exe);
+                File.Move(tmp, exe);
+                Log("cloudflared 已下载到 " + exe);
+                return exe;
+            }
+            catch (Exception ex)
+            {
+                Log("cloudflared 下载失败：" + ex.Message + "。可手动把 cloudflared.exe 放到 " + LauncherDataDir());
+                return null;
+            }
+        }
+
+        private bool TunnelAlive()
+        {
+            try { return tunnelProc != null && !tunnelProc.HasExited && tunnelUrl != null; }
+            catch { return false; }
+        }
+
+        private bool StartTunnel()
+        {
+            if (TunnelAlive()) return true;
+            StopTunnel();
+            tunnelLastError = null;
+            tunnelRateLimited = false;
+            string exe = EnsureCloudflared();
+            if (exe == null) return false;
+            Log("正在开启随机隧道…");
+            SetStatus("状态：正在开启随机隧道…");
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exe,
+                    "tunnel --protocol http2 --url http://127.0.0.1:" + port);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                tunnelProc = Process.Start(psi);
+                tunnelProc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { ParseTunnelLine(e.Data); };
+                tunnelProc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { ParseTunnelLine(e.Data); };
+                tunnelProc.BeginOutputReadLine();
+                tunnelProc.BeginErrorReadLine();
+            }
+            catch (Exception ex)
+            {
+                Log("隧道启动失败：" + ex.Message);
+                tunnelProc = null;
+                return false;
+            }
+            Stopwatch sw = Stopwatch.StartNew();
+            while (sw.Elapsed.TotalSeconds < 90)
+            {
+                Application.DoEvents();
+                if (tunnelUrl != null) break;
+                try { if (tunnelProc.HasExited) break; } catch { break; }
+                Thread.Sleep(200);
+            }
+            if (tunnelUrl == null)
+            {
+                // 随机隧道按出口 IP 限创建频率：429 后必须拉长间隔，
+                // 每 30 秒重试只会把限流续上。间隔 1→2→5→10 分钟封顶。
+                tunnelFails++;
+                int delaySec;
+                if (tunnelRateLimited)
+                {
+                    int[] steps = { 60, 120, 300, 600 };
+                    delaySec = steps[Math.Min(tunnelFails - 1, steps.Length - 1)];
+                    tunnelNextRetry = DateTime.Now.AddSeconds(delaySec);
+                    Log("随机隧道被 Cloudflare 限流（429），不是超时。" + (delaySec / 60) + " 分钟后自动重试，频繁开关只会延长限流");
+                }
+                else
+                {
+                    delaySec = Math.Min(300, 30 * tunnelFails);
+                    tunnelNextRetry = DateTime.Now.AddSeconds(delaySec);
+                    if (tunnelLastError != null) Log("隧道开启失败：" + tunnelLastError + "。" + delaySec + " 秒后自动重试");
+                    else Log("隧道地址获取超时，远程暂不可用，" + delaySec + " 秒后自动重试");
+                }
+                StopTunnel();
+                return false;
+            }
+            tunnelFails = 0;
+            tunnelRateLimited = false;
+            tunnelLastError = null;
+            Log("远程地址：" + tunnelUrl);
+            RefreshRemoteUi();
+            return true;
+        }
+
+        private void ParseTunnelLine(string line)
+        {
+            if (string.IsNullOrEmpty(line) || tunnelUrl != null) return;
+            if (line.IndexOf("status 429", StringComparison.OrdinalIgnoreCase) >= 0
+                || line.IndexOf("Too Many Requests", StringComparison.OrdinalIgnoreCase) >= 0)
+                tunnelRateLimited = true;
+            if (line.IndexOf("quick tunnel provisioning failed", StringComparison.OrdinalIgnoreCase) >= 0
+                || line.IndexOf(" ERR ", StringComparison.Ordinal) >= 0)
+                tunnelLastError = line.Trim().Length > 200 ? line.Trim().Substring(0, 200) : line.Trim();
+            Match m = Regex.Match(line, @"https://([a-z0-9-]+\.trycloudflare\.com)");
+            if (m.Success)
+            {
+                tunnelHost = m.Groups[1].Value;
+                tunnelUrl = "https://" + tunnelHost;
+            }
+        }
+
+        private void StopTunnel()
+        {
+            try
+            {
+                if (tunnelProc != null && !tunnelProc.HasExited) RunTaskkill(tunnelProc.Id, false);
+            }
+            catch { }
+            tunnelProc = null;
+            tunnelUrl = null;
+            tunnelHost = null;
+            RefreshRemoteUi();
+        }
+
+        private void TunnelWatchdog()
+        {
+            if (!setRemoteEnabled || busy) return;
+            if (TunnelAlive()) return;
+            if (tunnelProc == null && tunnelUrl == null && tunnelFails == 0 && !IsListening()) return;
+            if (DateTime.Now < tunnelNextRetry) return;
+            // 失败计数和下次重试时间统一由 StartTunnel 设置，
+            // 这里再设一遍会被它覆盖成短间隔，429 时越重试越限。
+            Log("检测到隧道已断开，自动重开…");
+            if (StartTunnel())
+            {
+                if (IsListening()) RestartForRemote();
+                else NotifyTunnelUrl();
+            }
+        }
+
+        private string PluginPackageJson()
+        {
+            string p = Path.Combine(DshHomeDir(), "profiles", "web", "node_modules", "@xgone", "dsh-remote", "package.json");
+            return File.Exists(p) ? p : null;
+        }
+
+        private bool PluginInstalled()
+        {
+            if (PluginPackageJson() != null) return true;
+            try
+            {
+                string patch = ProfilePatchPath();
+                if (File.Exists(patch) && File.ReadAllText(patch, Encoding.UTF8).IndexOf("dsh-remote", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                string pkg = Path.Combine(DshHomeDir(), "profiles", "web", "package.json");
+                if (File.Exists(pkg) && File.ReadAllText(pkg, Encoding.UTF8).IndexOf("dsh-remote") >= 0) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        private string PluginVersion()
+        {
+            string p = PluginPackageJson();
+            if (p == null) return PluginInstalled() ? "" : null;
+            try
+            {
+                Match m = Regex.Match(File.ReadAllText(p, Encoding.UTF8), "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                return m.Success ? m.Groups[1].Value : "";
+            }
+            catch { return ""; }
+        }
+
+        private void BackupPatch()
+        {
+            try
+            {
+                string patch = ProfilePatchPath();
+                if (File.Exists(patch))
+                    File.Copy(patch, patch + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), true);
+            }
+            catch { }
+        }
+
+        private string EnsurePnpmDir(string nodeExe)
+        {
+            string toolDir = Path.Combine(LauncherDataDir(), "pnpm-tool");
+            string pnpmCmd = Path.Combine(toolDir, "node_modules", ".bin", "pnpm.cmd");
+            if (File.Exists(pnpmCmd)) return Path.GetDirectoryName(pnpmCmd);
+            if (FindInPath("pnpm.cmd") != null) return null;
+            string nodeDir = Path.GetDirectoryName(nodeExe);
+            if (File.Exists(Path.Combine(nodeDir, "pnpm.cmd"))) return nodeDir;
+            Log("本机没有 pnpm，先装一份到启动器数据目录…");
+            string npmCli = Path.Combine(nodeDir, "node_modules", "npm", "bin", "npm-cli.js");
+            if (!File.Exists(npmCli)) return null;
+            try
+            {
+                Directory.CreateDirectory(toolDir);
+                ProcessStartInfo psi = new ProcessStartInfo(nodeExe,
+                    "\"" + npmCli + "\" install --prefix \"" + toolDir + "\" pnpm@10 --registry=https://registry.npmmirror.com --no-fund --no-audit --loglevel=warn");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process proc = Process.Start(psi))
+                {
+                    proc.OutputDataReceived += delegate(object snd, DataReceivedEventArgs e)
+                    {
+                        if (!string.IsNullOrEmpty(e.Data)) Log(e.Data);
+                    };
+                    proc.ErrorDataReceived += delegate(object snd, DataReceivedEventArgs e)
+                    {
+                        if (!string.IsNullOrEmpty(e.Data)) Log(e.Data);
+                    };
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    Stopwatch sw = Stopwatch.StartNew();
+                    while (!proc.HasExited)
+                    {
+                        Application.DoEvents();
+                        if (sw.Elapsed.TotalSeconds > 300) { RunTaskkill(proc.Id, false); break; }
+                        Thread.Sleep(200);
+                    }
+                    proc.WaitForExit();
+                }
+            }
+            catch (Exception ex) { Log("pnpm 安装出错：" + ex.Message); }
+            return File.Exists(pnpmCmd) ? Path.GetDirectoryName(pnpmCmd) : null;
+        }
+
+        private int RunDshPluginCommand(string args)
+        {
+            string nodeExe = ResolveNodeExeForLaunch();
+            string binJs = FindBinJs();
+            if (string.IsNullOrEmpty(nodeExe) || string.IsNullOrEmpty(binJs))
+            {
+                Log("未找到 DSH，先点「启动」完成 DSH 安装再装插件");
+                return -1;
+            }
+            ProcessStartInfo psi = new ProcessStartInfo(nodeExe, "\"" + binJs + "\" plugin --profile web " + args);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.WorkingDirectory = WorkspaceDir();
+            string pnpmDir = EnsurePnpmDir(nodeExe);
+            if (pnpmDir != null)
+                psi.EnvironmentVariables["PATH"] = pnpmDir + ";" + (Environment.GetEnvironmentVariable("PATH") ?? "");
+            try
+            {
+                using (Process p = Process.Start(psi))
+                {
+                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (!string.IsNullOrEmpty(e.Data)) Log(e.Data);
+                    };
+                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (!string.IsNullOrEmpty(e.Data)) Log(e.Data);
+                    };
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    Stopwatch sw = Stopwatch.StartNew();
+                    while (!p.HasExited)
+                    {
+                        Application.DoEvents();
+                        if (sw.Elapsed.TotalSeconds > 300)
+                        {
+                            Log("插件命令超过 5 分钟未完成，终止");
+                            RunTaskkill(p.Id, false);
+                            return -1;
+                        }
+                        Thread.Sleep(200);
+                    }
+                    p.WaitForExit();
+                    return p.ExitCode;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("插件命令出错：" + ex.Message);
+                return -1;
+            }
+        }
+
+        private bool InstallPlugin()
+        {
+            if (busy) return false;
+            if (FindBinJs() == null && !EnsureDsh()) return false;
+            BackupPatch();
+            SetBusy("状态：正在安装认证插件…");
+            Log("安装认证插件 " + RemotePluginSpec + " …");
+            int code;
+            try { code = RunDshPluginCommand("add " + RemotePluginSpec); }
+            finally { busy = false; RefreshStatus(); }
+            if (code != 0 || !PluginInstalled())
+            {
+                Log("认证插件安装失败（退出码 " + code + "），看上面日志");
+                RefreshRemoteUi();
+                return false;
+            }
+            EnsurePluginSecureConfig();
+            Log("认证插件已安装。首次使用请在本机打开 DSH 页面创建管理员账号");
+            RefreshRemoteUi();
+            if (IsListening() &&
+                MessageBox.Show("认证插件已安装，需要重启 DSH 才能生效。\n\n是否现在重启？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                RestartForRemote();
+            return true;
+        }
+
+        private void RemovePlugin()
+        {
+            if (busy) return;
+            if (MessageBox.Show("卸载认证插件后，远程访问将失去账号密码门禁，远程开关会同时关闭。\n\n确定卸载？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+            BackupPatch();
+            setRemoteEnabled = false;
+            if (tsRemote != null) tsRemote.Checked = false;
+            SaveSettings();
+            StopTunnel();
+            SetBusy("状态：正在卸载认证插件…");
+            int code;
+            try { code = RunDshPluginCommand("remove @xgone/dsh-remote"); }
+            finally { busy = false; RefreshStatus(); }
+            Log(code == 0 ? "认证插件已卸载，重启 DSH 后门禁消失" : "认证插件卸载失败（退出码 " + code + "）");
+            RefreshRemoteUi();
+            if (IsListening() &&
+                MessageBox.Show("是否现在重启 DSH 使卸载生效？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            {
+                DoStop();
+                DoStart();
+            }
+        }
+
+        // HTTPS 隧道下会话 Cookie 要带 Secure 标记，把插件配置的 session.secure 打开。
+        private void EnsurePluginSecureConfig()
+        {
+            try
+            {
+                string patch = ProfilePatchPath();
+                string text = File.Exists(patch) ? File.ReadAllText(patch, Encoding.UTF8) : "";
+                List<string> entries = SplitPatchEntries(text);
+                bool changed = false;
+                bool foundRemote = false;
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    if (EntryId(entries[i]) != "remote") continue;
+                    foundRemote = true;
+                    string e = entries[i];
+                    if (e.IndexOf("secure: true") >= 0) return;
+                    if (e.IndexOf("secure: false") >= 0)
+                    {
+                        entries[i] = e.Replace("secure: false", "secure: true");
+                        changed = true;
+                    }
+                    else if (Regex.IsMatch(e, @"(?m)^\s*session\s*:"))
+                    {
+                        entries[i] = Regex.Replace(e, @"(?m)^(\s*session\s*:.*)$", "$1\n      secure: true");
+                        changed = true;
+                    }
+                    else if (Regex.IsMatch(e, @"(?m)^\s*config\s*:"))
+                    {
+                        entries[i] = Regex.Replace(e, @"(?m)^(\s*config\s*:.*)$", "$1\n    session:\n      secure: true");
+                        changed = true;
+                    }
+                    break;
+                }
+                if (!foundRemote)
+                {
+                    // 插件以 bundle 形式安装时，用户 patch 里没有 remote 条目，
+                    // 补一条只覆盖 session.secure 的条目，其余配置走插件默认值。
+                    entries.Add("- id: remote\n  config:\n    session:\n      secure: true");
+                    changed = true;
+                }
+                if (!changed) return;
+                BackupPatch();
+                try { Directory.CreateDirectory(Path.GetDirectoryName(patch)); } catch { }
+                string header = "";
+                string[] rawLines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split(new char[] { '\n' });
+                for (int i = 0; i < rawLines.Length; i++)
+                    if (rawLines[i].StartsWith("- ")) { if (i > 0) header = string.Join("\n", rawLines, 0, i).TrimEnd(); break; }
+                StringBuilder sb = new StringBuilder();
+                if (header.Length > 0) sb.Append(header).Append("\n");
+                foreach (string e in entries) sb.Append(e).Append("\n");
+                File.WriteAllText(patch, sb.ToString(), new UTF8Encoding(false));
+                Log("已开启插件会话 Secure Cookie");
+            }
+            catch (Exception ex)
+            {
+                Log("写插件 Secure 配置失败（不影响登录）：" + ex.Message);
+            }
+        }
+
+        private string JsonEscape(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"")
+                .Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+        }
+
+        private void NotifyTunnelUrl()
+        {
+            if (tunnelUrl == null || tunnelUrl == lastNotifiedUrl) return;
+            if (string.IsNullOrEmpty(notifyUrl))
+            {
+                Log("未配置通知地址，远程地址变化不会推送");
+                lastNotifiedUrl = tunnelUrl;
+                return;
+            }
+            string url = tunnelUrl;
+            lastNotifiedUrl = url;
+            Thread t = new Thread(delegate()
+            {
+                // 等登录页经隧道可达再发；本机经代理验证可能误报，超时也照样发。
+                Stopwatch sw = Stopwatch.StartNew();
+                while (sw.Elapsed.TotalSeconds < 60)
+                {
+                    try
+                    {
+                        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url + "/");
+                        req.Timeout = 8000;
+                        req.UserAgent = "DeepSeekLauncher";
+                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                        {
+                            if ((int)resp.StatusCode < 500) break;
+                        }
+                    }
+                    catch (WebException wex)
+                    {
+                        if (wex.Response != null && (int)((HttpWebResponse)wex.Response).StatusCode < 500) break;
+                    }
+                    catch { }
+                    Thread.Sleep(3000);
+                }
+                SendNotify("DSH 远程地址已更新：\n" + url + "\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), url);
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void SendNotifyAsync(string msg, string url)
+        {
+            Thread t = new Thread(delegate() { SendNotify(msg, url); });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void SendNotify(string msg, string url)
+        {
+            if (string.IsNullOrEmpty(notifyUrl))
+            {
+                Log("未配置通知地址，跳过通知");
+                return;
+            }
+            string finalUrl = notifyUrl;
+            string method = "POST";
+            string body = null;
+            string contentType = "application/json; charset=utf-8";
+            string esc = JsonEscape(msg);
+            if (notifyPreset == "Bark")
+            {
+                method = "GET";
+                if (finalUrl.IndexOf("{url}") >= 0 || finalUrl.IndexOf("{msg}") >= 0)
+                    finalUrl = finalUrl.Replace("{url}", Uri.EscapeDataString(url ?? ""))
+                                       .Replace("{msg}", Uri.EscapeDataString(msg));
+                else
+                    finalUrl = finalUrl.TrimEnd(new char[] { '/' }) + "/" +
+                        Uri.EscapeDataString("DSH 远程地址") + "/" + Uri.EscapeDataString(msg);
+            }
+            else if (notifyPreset == "ntfy")
+            {
+                body = msg;
+                contentType = "text/plain; charset=utf-8";
+            }
+            else if (notifyPreset == "Telegram" || (notifyPreset == "自定义" && string.IsNullOrEmpty(notifyBody)))
+            {
+                body = "{\"text\":\"" + esc + "\"}";
+            }
+            else if (notifyPreset == "Discord")
+            {
+                body = "{\"content\":\"" + esc + "\"}";
+            }
+            else if (notifyPreset == "飞书")
+            {
+                body = "{\"msg_type\":\"text\",\"content\":{\"text\":\"" + esc + "\"}}";
+            }
+            else if (notifyPreset == "钉钉" || notifyPreset == "企业微信")
+            {
+                body = "{\"msgtype\":\"text\",\"text\":{\"content\":\"" + esc + "\"}}";
+            }
+            else if (notifyPreset == "Server酱")
+            {
+                body = "title=" + Uri.EscapeDataString("DSH 远程地址") + "&desp=" + Uri.EscapeDataString(msg);
+                contentType = "application/x-www-form-urlencoded";
+            }
+            else
+            {
+                body = notifyBody.Replace("{msg}", esc).Replace("{url}", url ?? "");
+            }
+
+            string host = "";
+            try { host = new Uri(finalUrl).Host; } catch { }
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768;
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(finalUrl);
+                    req.Method = method;
+                    req.Timeout = 10000;
+                    req.UserAgent = "DeepSeekLauncher";
+                    if (body != null)
+                    {
+                        byte[] data = Encoding.UTF8.GetBytes(body);
+                        req.ContentType = contentType;
+                        req.ContentLength = data.Length;
+                        using (Stream st = req.GetRequestStream()) st.Write(data, 0, data.Length);
+                    }
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        Log("通知已发送（" + notifyPreset + "，" + host + "，HTTP " + (int)resp.StatusCode + "）");
+                        return;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("通知发送失败（第 " + attempt + " 次，" + host + "）：" + ex.Message);
+                    if (attempt < 3) Thread.Sleep(attempt * 5000);
+                }
+            }
+        }
+
+        private string ProtectText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            try
+            {
+                byte[] data = ProtectedData.Protect(Encoding.UTF8.GetBytes(s), null, DataProtectionScope.CurrentUser);
+                return Convert.ToBase64String(data);
+            }
+            catch { return ""; }
+        }
+
+        private string UnprotectText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            try
+            {
+                byte[] data = ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(data);
+            }
+            catch { return ""; }
         }
 
         private void BuildAboutPage()
@@ -1877,7 +2705,7 @@ namespace DshLauncher
             {
                 LaunchSpec spec = new LaunchSpec();
                 spec.FileName = nodeExe;
-                spec.Arguments = "\"" + binJs + "\" web --no-open --port " + port;
+                spec.Arguments = "\"" + binJs + "\" web --no-open --port " + port + RemoteArgs();
                 spec.WorkingDirectory = WorkspaceDir();
                 return spec;
             }
@@ -1887,7 +2715,7 @@ namespace DshLauncher
             {
                 LaunchSpec spec = new LaunchSpec();
                 spec.FileName = "cmd.exe";
-                spec.Arguments = "/c \"\"" + dshCmd + "\" web --no-open --port " + port + "\"";
+                spec.Arguments = "/c \"\"" + dshCmd + "\" web --no-open --port " + port + RemoteArgs() + "\"";
                 spec.WorkingDirectory = WorkspaceDir();
                 return spec;
             }
@@ -1969,7 +2797,7 @@ namespace DshLauncher
                         if (line.Length == 0) continue;
                         if (capturedUrl == null && line.StartsWith("dsh web: http"))
                             capturedUrl = line.Substring("dsh web: ".Length).Trim();
-                        Log(line);
+                        Log(Regex.Replace(line, @"([?&]token=)[^&\s]+", "$1***"));
                     }
                 }
             }
@@ -1994,6 +2822,11 @@ namespace DshLauncher
             SetBusy("状态：启动中…");
             try
             {
+                if (setRemoteEnabled && !TunnelAlive())
+                {
+                    if (!StartTunnel())
+                        Log("隧道没开起来，先本地启动 DSH，远程稍后自动重试");
+                }
                 ApplyPendingDshUpdate(false);
                 TryAutoUpdateDsh(false);
                 LaunchSpec spec = BuildLaunch();
@@ -2005,13 +2838,14 @@ namespace DshLauncher
                 }
                 Log("启动中…");
                 bool ok = false;
-                for (int round = 0; round < 2 && !ok; round++)
+                bool usedRemoteArgs = RemoteArgs().Length > 0;
+                bool rolledBack = false;
+                for (int round = 0; round < 3 && !ok; round++)
                 {
                     if (round > 0)
                     {
                         spec = BuildLaunch();
                         if (spec == null) break;
-                        Log("回滚后重新启动…");
                     }
                     for (int attempt = 1; attempt <= 3 && !ok; attempt++)
                     {
@@ -2023,7 +2857,22 @@ namespace DshLauncher
                         }
                         ok = TryStartOnce(spec);
                     }
-                    if (!ok && round == 0 && !RollbackDsh()) break;
+                    if (ok) break;
+                    if (usedRemoteArgs && !remoteArgsBroken)
+                    {
+                        // 旧版 DSH 可能不认远程参数：去掉远程参数重试，不触发版本回滚。
+                        remoteArgsBroken = true;
+                        Log("带远程参数启动失败，改用本地参数重试（远程暂不可用，升级 DSH 后重开远程开关）");
+                        continue;
+                    }
+                    if (!rolledBack)
+                    {
+                        rolledBack = true;
+                        if (!RollbackDsh()) break;
+                        Log("回滚后重新启动…");
+                        continue;
+                    }
+                    break;
                 }
                 if (ok)
                 {
@@ -2032,7 +2881,13 @@ namespace DshLauncher
                     watchdogFails = 0;
                     watchdogNext = DateTime.MinValue;
                     Log("已启动（PID " + cachedPid + "）");
-                    Log("地址：" + currentUrl);
+                    Log("本地地址：http://127.0.0.1:" + port);
+                    if (tunnelUrl != null && !remoteArgsBroken)
+                    {
+                        Log("远程地址：" + tunnelUrl);
+                        NotifyTunnelUrl();
+                    }
+                    RefreshRemoteUi();
                 }
                 else
                 {
@@ -2410,6 +3265,10 @@ namespace DshLauncher
                         setWatchdog = Convert.ToInt32(k.GetValue("Watchdog", 1)) == 1;
                         setAutoUpdateDsh = Convert.ToInt32(k.GetValue("AutoUpdateDsh4", 0)) == 1;
                         setAutoUpdateLauncher = Convert.ToInt32(k.GetValue("AutoUpdateLauncher2", 1)) == 1;
+                        setRemoteEnabled = Convert.ToInt32(k.GetValue("RemoteEnabled", 0)) == 1;
+                        notifyPreset = k.GetValue("NotifyPreset", "Bark") as string ?? "Bark";
+                        notifyUrl = UnprotectText(k.GetValue("NotifyUrlEnc", "") as string);
+                        notifyBody = k.GetValue("NotifyBody", "") as string ?? "";
                         rolledBackFromVersion = k.GetValue("RolledBackFromVersion", null) as string;
                         previousDshVersion = k.GetValue("PreviousDshVersion", null) as string;
                     }
@@ -2431,6 +3290,10 @@ namespace DshLauncher
                     k.SetValue("AutoUpdateDsh4", setAutoUpdateDsh ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoUpdateLauncher2", setAutoUpdateLauncher ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("AutoStart", setAutoStart ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("RemoteEnabled", setRemoteEnabled ? 1 : 0, RegistryValueKind.DWord);
+                    k.SetValue("NotifyPreset", notifyPreset ?? "Bark", RegistryValueKind.String);
+                    k.SetValue("NotifyUrlEnc", ProtectText(notifyUrl), RegistryValueKind.String);
+                    k.SetValue("NotifyBody", notifyBody ?? "", RegistryValueKind.String);
                     if (rolledBackFromVersion != null) k.SetValue("RolledBackFromVersion", rolledBackFromVersion, RegistryValueKind.String);
                     else try { k.DeleteValue("RolledBackFromVersion", false); } catch { }
                     if (previousDshVersion != null) k.SetValue("PreviousDshVersion", previousDshVersion, RegistryValueKind.String);
@@ -2694,7 +3557,7 @@ namespace DshLauncher
                 {
                     lblStatus.Text = txt;
                     lblStatus.ForeColor = Color.FromArgb(0, 128, 0);
-                    lblUrl.Text = currentUrl;
+                    lblUrl.Text = "http://127.0.0.1:" + port + (tunnelUrl != null ? "   远程：" + tunnelUrl : "");
                     btnStart.Enabled = false;
                     btnRestart.Enabled = true;
                     btnStop.Enabled = true;

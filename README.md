@@ -1,6 +1,6 @@
 # DeepSeek 启动器
 
-一个约 116 KB 的 Windows 单文件启动器，用来一键 **启动 / 重启 / 关闭** DSH（DeepSeek Harness）Web 服务。没装 DSH 时会自动装好，之后也能自己更新和切换版本。
+一个约 133 KB 的 Windows 单文件启动器，用来一键 **启动 / 重启 / 关闭** DSH（DeepSeek Harness）Web 服务。没装 DSH 时会自动装好，之后也能自己更新和切换版本。
 
 ![screenshot](screenshot.png)
 
@@ -12,7 +12,8 @@
 
 ## 功能
 
-- 左侧导航：**Harness 状态** / **设置** / **关于**，主界面显示运行状态、PID 和当前 DSH 版本
+- 左侧导航：**Harness 状态** / **设置** / **远程访问** / **关于**，主界面显示运行状态、PID 和当前 DSH 版本
+- 远程访问：随机隧道 + 账号密码登录，手机浏览器打开就能用，地址变化自动推送通知（见下文）
 - 托盘常驻：关闭窗口默认最小化到托盘，托盘菜单可启动 / 重启 / 关闭 / 退出
 - 启动就绪后自动抓取带 token 的登录地址，点「打开界面」即可进入
 - 一键导出 / 导入模型供应商配置（见下文）
@@ -56,6 +57,16 @@ DSH 更新先装到临时目录验证成功再替换，失败保留旧版；立�
 - DSH 掉线自动重启
 - 自动更新 DeepSeek Harness（默认关闭）
 - 自动更新启动器（默认开启）
+
+## 远程访问
+
+「远程访问」页打开开关后，启动器会用 Cloudflare 随机隧道把 DSH 暴露到一个临时的 `https://*.trycloudflare.com` 地址，手机浏览器打开、账号密码登录即可使用，不用域名、不用 Cloudflare 账号、不用装 VPN。
+
+- 首次开启会下载 cloudflared（约 53 MB）到 `%LOCALAPPDATA%\DeepSeekLauncher`，启动器本体不打包它；不开远程的人不下载
+- 登录门禁由认证插件 `@xgone/dsh-remote`（锁定版本 0.4.5）提供，开启时按提示安装；首次使用先在本机打开 DSH 页面创建管理员账号。插件可在远程页卸载，卸载会同时关闭远程开关
+- 隧道地址每次重开都会变。配置通知后，地址变化且确认可达时会自动推送到手机：支持 Bark、ntfy、Telegram、Discord、飞书、钉钉、企业微信、Server酱 和自定义 Webhook，填自己的机器人地址即可，地址加密保存在本机
+- 隧道断开会自动重开并推送新地址；DSH 重启不换地址。换地址后需要重新登录一次
+- 本地使用不受影响：「打开界面」仍走本机地址，关掉远程开关只停隧道
 
 ## 导出 / 导入模型供应商配置
 
@@ -106,7 +117,7 @@ csc /target:winexe /out:DeepSeekLauncher.exe ^
   /win32icon:deepseek.ico /resource:deepseek-logo.png,deepseek-logo.png ^
   /resource:github.png,github.png ^
   /reference:System.Windows.Forms.dll /reference:System.Drawing.dll ^
-  /reference:System.Web.Extensions.dll DeepSeekLauncher.cs
+  /reference:System.Web.Extensions.dll /reference:System.Security.dll DeepSeekLauncher.cs
 ```
 
 图标与 logo 取自 `https://www.deepseek.com/favicon.ico`，构建时转成多尺寸 ico（PNG 压缩）与 png 后嵌入。
