@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Management;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -206,7 +207,20 @@ namespace DshLauncher
                 catch { }
                 if (otherInstance) Log("检测到已有启动器实例运行，本实例仅显示界面，不自动启动/重启 DSH");
                 else if (setAutoStartDsh && !IsListening()) DoStart();
-                else if (setRemoteEnabled && IsListening() && !remoteArgsApplied) RestartForRemote();
+                else if (setRemoteEnabled && IsListening() && !remoteArgsApplied)
+                {
+                    // 更新重启/手动重开启动器时，DSH 可能已带正确的远程参数在跑：
+                    // 先查进程命令行，参数齐全就只恢复转发监听，不重启 DSH。
+                    if (RunningDshHasRemoteArgs())
+                    {
+                        remoteArgsApplied = true;
+                        StartLanForwarder();
+                        lastNotifiedUrl = LanUrlsText();
+                        Log("检测到 DSH 已带远程参数运行，不重启，远程访问已恢复：\n" + LanUrlsText());
+                        RefreshRemoteUi();
+                    }
+                    else RestartForRemote();
+                }
                 if (ShowSettingsOnStart) StartPage = 1;
                 if (StartPage > 0) ShowPage(StartPage);
             };
@@ -1486,6 +1500,37 @@ namespace DshLauncher
                 Log("局域网访问已关闭，DSH 本地运行不受影响");
             }
             RefreshRemoteUi();
+        }
+
+        // 查正在运行的 DSH 进程命令行是否已含当前远程参数
+        // （--trusted-host 含 IP 与域名、--public-url 一致）。查不到返回 false。
+        private bool RunningDshHasRemoteArgs()
+        {
+            string expected = RemoteArgs();
+            if (string.IsNullOrEmpty(expected)) return false;
+            string[] parts = expected.Split(new[] { " --" }, StringSplitOptions.RemoveEmptyEntries);
+            try
+            {
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                    "SELECT CommandLine FROM Win32_Process WHERE CommandLine LIKE '%--trusted-host%'"))
+                {
+                    foreach (ManagementObject mo in searcher.Get())
+                    {
+                        string cmd = mo["CommandLine"] as string;
+                        if (string.IsNullOrEmpty(cmd)) continue;
+                        cmd = cmd.Replace("\"", "");
+                        bool all = true;
+                        foreach (string part in parts)
+                        {
+                            string token = "--" + part.Trim();
+                            if (cmd.IndexOf(token, StringComparison.OrdinalIgnoreCase) < 0) { all = false; break; }
+                        }
+                        if (all) return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
         }
 
         private void RestartForRemote()
