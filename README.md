@@ -139,11 +139,6 @@ csc /optimize+ /target:winexe /out:DeepSeekLauncher.exe ^
 
 图标与 logo 资源（`deepseek.ico`、`deepseek-logo.png`、`github.png`）已随仓库提供，clone 后在仓库根目录执行上面的命令即可编译，无需另行下载。图标取自 `https://www.deepseek.com/favicon.ico`，为多尺寸 ico（PNG 压缩）。
 
-## 说明
-
-- 非 DeepSeek 官方工具；图标与 logo 版权归深度求索所有
-- 启动器只负责启动 DSH Web，模型与 API key 需在 DSH 页面内配置
-
 ## 交流
 
 AI交流QQ群：37010871
