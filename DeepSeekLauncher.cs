@@ -98,6 +98,9 @@ namespace DshLauncher
         private string rolledBackFromVersion = null;
         private string previousDshVersion = null;
         private Button btnRollback = null;
+        private Button btnNotifySave = null;
+        private Button btnNotifyTest = null;
+        private Label lblRemoteHint = null;
         private string dshCheckOutcome = null;
         private DateTime nextUpdateCheck = DateTime.MinValue;
         private bool startupUpdateChecked = false;
@@ -299,7 +302,9 @@ namespace DshLauncher
             pageStatus.Controls.Add(lblStatus);
 
             lblUrl = new Label();
-            lblUrl.AutoSize = true;
+            lblUrl.AutoSize = false;
+            lblUrl.Size = new Size(348, 20);
+            lblUrl.AutoEllipsis = true;
             lblUrl.Location = new Point(70, 80);
             lblUrl.ForeColor = Color.DimGray;
             lblUrl.Text = "http://127.0.0.1:" + port;
@@ -585,14 +590,18 @@ namespace DshLauncher
 
             Label lt = new Label();
             lt.Text = titleText;
-            lt.AutoSize = true;
+            lt.AutoSize = false;
+            lt.Size = new Size(302, 20);
+            lt.AutoEllipsis = true;
             lt.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
             lt.Location = new Point(16, 12);
             card.Controls.Add(lt);
 
             Label ld = new Label();
             ld.Text = desc;
-            ld.AutoSize = true;
+            ld.AutoSize = false;
+            ld.Size = new Size(302, 18);
+            ld.AutoEllipsis = true;
             ld.Font = new Font("Microsoft YaHei UI", 8.5f);
             ld.ForeColor = Color.Gray;
             ld.Location = new Point(16, 36);
@@ -656,10 +665,10 @@ namespace DshLauncher
             title.Location = new Point(16, 14);
             pageRemote.Controls.Add(title);
 
-            tsRemote = AddToggle(pageRemote, "开启局域网访问", "同一 Wi-Fi 或 Tailscale 组网的手机/电脑可用账号密码登录", 44, setRemoteEnabled,
+            tsRemote = AddToggle(pageRemote, "开启远程访问", "同一 Wi-Fi 或 Tailscale 组网可用账号密码登录", 44, setRemoteEnabled,
                 delegate(bool v) { OnRemoteToggle(v); });
 
-            lblRemoteStatus = MakeRemoteLabel("局域网访问：未开启", 108, true);
+            lblRemoteStatus = MakeRemoteLabel("远程访问：未开启", 108, true);
             lblRemoteUrl = MakeRemoteLabel("", 130, false);
             lblRemoteUrl.Size = new Size(402, 36);
             lblRemoteUrl.ForeColor = Color.FromArgb(0, 100, 200);
@@ -695,11 +704,13 @@ namespace DshLauncher
             pageRemote.Controls.Add(btnCheckLan);
 
             Label lblLanIp = MakeRemoteLabel("访问地址：", 216, false);
-            lblLanIp.Size = new Size(90, 20);
+            lblLanIp.Size = new Size(80, 20);
             cmbLanIp = new ComboBox();
             cmbLanIp.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbLanIp.Location = new Point(106, 212);
-            cmbLanIp.Size = new Size(246, 24);
+            cmbLanIp.Location = new Point(100, 212);
+            cmbLanIp.Size = new Size(248, 24);
+            cmbLanIp.Font = new Font("Microsoft YaHei UI", 9f);
+            cmbLanIp.DropDownWidth = 340;
             cmbLanIp.SelectedIndexChanged += delegate
             {
                 if (syncingLanCombo) return;
@@ -720,8 +731,8 @@ namespace DshLauncher
             pageRemote.Controls.Add(cmbLanIp);
             Button btnLanRefresh = new Button();
             btnLanRefresh.Text = "刷新";
-            btnLanRefresh.Location = new Point(358, 211);
-            btnLanRefresh.Size = new Size(56, 26);
+            btnLanRefresh.Location = new Point(354, 211);
+            btnLanRefresh.Size = new Size(64, 26);
             btnLanRefresh.Click += delegate { ReloadLanIps(true); RefreshTailscaleStatus(); };
             pageRemote.Controls.Add(btnLanRefresh);
 
@@ -783,7 +794,7 @@ namespace DshLauncher
             lblNotifyHint.ForeColor = Color.Gray;
             lblNotifyHint.Font = new Font("Microsoft YaHei UI", 8.5f);
 
-            Button btnNotifySave = new Button();
+            btnNotifySave = new Button();
             btnNotifySave.Text = "保存通知设置";
             btnNotifySave.Location = new Point(16, 442);
             btnNotifySave.Size = new Size(124, 28);
@@ -796,7 +807,7 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnNotifySave);
 
-            Button btnNotifyTest = new Button();
+            btnNotifyTest = new Button();
             btnNotifyTest.Text = "发送测试通知";
             btnNotifyTest.Location = new Point(150, 442);
             btnNotifyTest.Size = new Size(124, 28);
@@ -809,7 +820,7 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnNotifyTest);
 
-            Label lblRemoteHint = MakeRemoteLabel("仅同一局域网可访问；首次使用请先在本机打开界面创建管理员。手机打不开时请允许 Windows 防火墙，并确认路由器未开启 AP 隔离。", 478, false);
+            lblRemoteHint = MakeRemoteLabel("首次使用请先在本机打开界面创建管理员。局域网打不开时请允许 Windows 防火墙，并确认路由器未开启 AP 隔离；Tailscale 访问需手机与电脑登录同一账号。", 478, false);
             lblRemoteHint.Size = new Size(402, 36);
             lblRemoteHint.ForeColor = Color.Gray;
             lblRemoteHint.Font = new Font("Microsoft YaHei UI", 8.5f);
@@ -824,6 +835,11 @@ namespace DshLauncher
         {
             if (lblNotifyHint == null) return;
             txtNotifyBody.Visible = notifyPreset == "自定义";
+            int hintY = txtNotifyBody.Visible ? 404 : 374;
+            lblNotifyHint.Location = new Point(16, hintY);
+            if (btnNotifySave != null) btnNotifySave.Location = new Point(16, hintY + 38);
+            if (btnNotifyTest != null) btnNotifyTest.Location = new Point(150, hintY + 38);
+            if (lblRemoteHint != null) lblRemoteHint.Location = new Point(16, hintY + 74);
             string hint;
             if (notifyPreset == "Bark") hint = "填 Bark 地址，如 https://api.day.app/你的Key/DSH远程/{url}（{url} 会替换成局域网地址）";
             else if (notifyPreset == "ntfy") hint = "填 ntfy 地址，如 https://ntfy.sh/你的主题名";
@@ -945,8 +961,8 @@ namespace DshLauncher
                         }
                         else
                         {
-                            lblTailscaleStatus.Size = new Size(402, 20);
-                            lblTailscaleStatus.Text = "Tailscale：已连接" + (string.IsNullOrEmpty(tailscaleDnsName) ? "" : "（" + tailscaleDnsName + "）");
+                            lblTailscaleStatus.Size = new Size(270, 20);
+                            lblTailscaleStatus.Text = "Tailscale：已连接";
                             btnTailscale.Visible = false;
                         }
                     });
@@ -1396,13 +1412,13 @@ namespace DshLauncher
         {
             if (lblRemoteStatus == null) return;
             string url = LanUrl();
-            if (!setRemoteEnabled) lblRemoteStatus.Text = "局域网访问：未开启";
-            else if (remoteArgsBroken) lblRemoteStatus.Text = "局域网访问：当前 DSH 不支持远程参数，已回退本机模式";
-            else if (string.IsNullOrEmpty(lanIp)) lblRemoteStatus.Text = "局域网访问：未找到可用的局域网地址";
-            else if (lanForwarding) lblRemoteStatus.Text = "局域网访问：运行中";
-            else if (!string.IsNullOrEmpty(lanForwardError)) lblRemoteStatus.Text = "局域网访问：监听启动失败（" + lanForwardError + "）";
-            else if (IsListening()) lblRemoteStatus.Text = "局域网访问：等待生效（请重启 DSH）";
-            else lblRemoteStatus.Text = "局域网访问：已开启（启动 DSH 后生效）";
+            if (!setRemoteEnabled) lblRemoteStatus.Text = "远程访问：未开启";
+            else if (remoteArgsBroken) lblRemoteStatus.Text = "远程访问：当前 DSH 不支持远程参数，已回退本机模式";
+            else if (string.IsNullOrEmpty(lanIp)) lblRemoteStatus.Text = "远程访问：未找到可用地址";
+            else if (lanForwarding) lblRemoteStatus.Text = "远程访问：运行中";
+            else if (!string.IsNullOrEmpty(lanForwardError)) lblRemoteStatus.Text = "远程访问：监听启动失败（" + lanForwardError + "）";
+            else if (IsListening()) lblRemoteStatus.Text = "远程访问：等待生效（请重启 DSH）";
+            else lblRemoteStatus.Text = "远程访问：已开启（启动 DSH 后生效）";
             string dnsUrl = LanDnsUrl();
             if (setRemoteEnabled && dnsUrl != null)
                 lblRemoteUrl.Text = dnsUrl + "/\n" + LanIpUrl() + "/";
@@ -2021,7 +2037,7 @@ namespace DshLauncher
 
             Label desc = new Label();
             desc.Text = "便携版单文件启动工具：一键启动 / 重启 / 关闭 DSH Web，未安装时自动安装 Node.js 与 DSH，支持模型供应商配置导出导入、托盘常驻、开机自启与掉线看护。";
-            desc.Size = new Size(326, 60);
+            desc.Size = new Size(366, 60);
             desc.Location = new Point(18, 82);
             card.Controls.Add(desc);
 
