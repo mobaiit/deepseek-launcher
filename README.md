@@ -147,3 +147,9 @@ csc /optimize+ /target:winexe /out:DeepSeekLauncher.exe ^
 ## 交流
 
 AI交流QQ群：37010871
+
+## 许可证
+
+本项目以 [MIT 许可证](LICENSE) 开源。仓库内的 DeepSeek 图标与 logo 版权归深度求索所有，不在 MIT 许可证覆盖范围内。
+
+本项目在 [LINUX DO](https://linux.do) 社区分享，感谢社区佬友的反馈与建议。
