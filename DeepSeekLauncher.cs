@@ -927,6 +927,7 @@ namespace DshLauncher
                         if (lblTailscaleStatus == null) return;
                         if (state == 1)
                         {
+                            lblTailscaleStatus.Size = new Size(270, 20);
                             lblTailscaleStatus.Text = "未检测到 Tailscale，Tailscale 远程访问不可用";
                             lblTailscaleStatus.Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
                             btnTailscale.Text = "一键安装 Tailscale";
@@ -935,6 +936,7 @@ namespace DshLauncher
                         }
                         else if (state == 2)
                         {
+                            lblTailscaleStatus.Size = new Size(270, 20);
                             lblTailscaleStatus.Text = "Tailscale 已安装，未登录/未连接";
                             btnTailscale.Text = "打开 Tailscale 登录";
                             btnTailscale.Visible = true;
@@ -942,6 +944,7 @@ namespace DshLauncher
                         }
                         else
                         {
+                            lblTailscaleStatus.Size = new Size(402, 20);
                             lblTailscaleStatus.Text = "Tailscale：已连接" + (string.IsNullOrEmpty(tailscaleDnsName) ? "" : "（" + tailscaleDnsName + "）");
                             btnTailscale.Visible = false;
                         }
