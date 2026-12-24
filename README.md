@@ -130,14 +130,14 @@ DSH 更新先装到临时目录验证成功再替换，失败保留旧版；立�
 `DeepSeekLauncher.cs` 可用 .NET Framework 自带的 `csc.exe` 编译：
 
 ```bat
-csc /target:winexe /out:DeepSeekLauncher.exe ^
+csc /optimize+ /target:winexe /out:DeepSeekLauncher.exe ^
   /win32icon:deepseek.ico /resource:deepseek-logo.png,deepseek-logo.png ^
   /resource:github.png,github.png ^
   /reference:System.Windows.Forms.dll /reference:System.Drawing.dll ^
-  /reference:System.Web.Extensions.dll /reference:System.Security.dll DeepSeekLauncher.cs
+  /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.Management.dll DeepSeekLauncher.cs
 ```
 
-图标与 logo 取自 `https://www.deepseek.com/favicon.ico`，构建时转成多尺寸 ico（PNG 压缩）与 png 后嵌入。
+图标与 logo 资源（`deepseek.ico`、`deepseek-logo.png`、`github.png`）已随仓库提供，clone 后在仓库根目录执行上面的命令即可编译，无需另行下载。图标取自 `https://www.deepseek.com/favicon.ico`，为多尺寸 ico（PNG 压缩）。
 
 ## 说明
 
