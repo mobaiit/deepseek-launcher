@@ -731,6 +731,7 @@ namespace DshLauncher
             btnTailscale.Text = "一键安装 Tailscale";
             btnTailscale.Location = new Point(294, 248);
             btnTailscale.Size = new Size(124, 28);
+            btnTailscale.Font = new Font("Microsoft YaHei UI", 8.5f);
             btnTailscale.Visible = false;
             btnTailscale.Click += delegate { OnTailscaleButton(); };
             pageRemote.Controls.Add(btnTailscale);
