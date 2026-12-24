@@ -28,7 +28,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.3";
+        private const string LauncherVersion = "1.0.4";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -219,7 +219,16 @@ namespace DshLauncher
                         Log("检测到 DSH 已带远程参数运行，不重启，远程访问已恢复：\n" + LanUrlsText());
                         RefreshRemoteUi();
                     }
-                    else RestartForRemote();
+                    else
+                    {
+                        // 查不到/对不上不等于参数不对（WMI 失败、域名暂时取不到、
+                        // 保存的地址暂时枚举不到都会误判）。不杀正在运行的 DSH，
+                        // 只恢复转发；远程若不通，用户手动重启 DSH 即可。
+                        StartLanForwarder();
+                        lastNotifiedUrl = LanUrlsText();
+                        Log("检测到 DSH 正在运行，但远程参数未确认，未重启 DSH，远程转发已恢复。\n如手机连不上，请手动点「重启」让远程参数生效。");
+                        RefreshRemoteUi();
+                    }
                 }
                 if (ShowSettingsOnStart) StartPage = 1;
                 if (StartPage > 0) ShowPage(StartPage);
@@ -1107,6 +1116,7 @@ namespace DshLauncher
                     BeginInvoke((MethodInvoker)delegate
                     {
                         tailscaleDnsName = dns;
+                        SaveSettings();
                         foreach (LanAddr a in lanAddrs) if (a.IsTailscale) a.DnsName = dns;
                         if (cmbLanIp != null)
                         {
@@ -1394,6 +1404,18 @@ namespace DshLauncher
                 LanAddr match = null;
                 if (oldIp != null)
                     foreach (LanAddr a in lanAddrs) if (a.Ip == oldIp) { match = a; break; }
+                if (match == null && oldIp != null)
+                {
+                    // 保存的地址暂时枚举不到（如 Tailscale 未连上）时保留它，
+                    // 不要擅自切换到其他地址并覆盖注册表。
+                    match = new LanAddr();
+                    match.Ip = oldIp;
+                    match.Name = "已保存";
+                    match.IsTailscale = IsTailscaleIp(oldIp);
+                    match.DnsName = tailscaleDnsName;
+                    lanAddrs.Insert(0, match);
+                    cmbLanIp.Items.Insert(0, match);
+                }
                 if (match == null && lanAddrs.Count > 0) match = lanAddrs[0];
                 if (match != null)
                 {
@@ -3950,6 +3972,8 @@ namespace DshLauncher
                         setAutoUpdateLauncher = Convert.ToInt32(k.GetValue("AutoUpdateLauncher2", 1)) == 1;
                         setRemoteEnabled = Convert.ToInt32(k.GetValue("RemoteEnabled", 0)) == 1;
                         lanIp = k.GetValue("RemoteLanIp", null) as string;
+                        tailscaleDnsName = k.GetValue("RemoteDnsName", null) as string;
+                        if (string.IsNullOrEmpty(tailscaleDnsName)) tailscaleDnsName = null;
                         if (string.IsNullOrEmpty(lanIp)) lanIp = null;
                         notifyPreset = k.GetValue("NotifyPreset", "Bark") as string ?? "Bark";
                         notifyUrl = UnprotectText(k.GetValue("NotifyUrlEnc", "") as string);
@@ -3977,6 +4001,7 @@ namespace DshLauncher
                     k.SetValue("AutoStart", setAutoStart ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("RemoteEnabled", setRemoteEnabled ? 1 : 0, RegistryValueKind.DWord);
                     k.SetValue("RemoteLanIp", lanIp ?? "", RegistryValueKind.String);
+                    k.SetValue("RemoteDnsName", tailscaleDnsName ?? "", RegistryValueKind.String);
                     k.SetValue("NotifyPreset", notifyPreset ?? "Bark", RegistryValueKind.String);
                     k.SetValue("NotifyUrlEnc", ProtectText(notifyUrl), RegistryValueKind.String);
                     k.SetValue("NotifyBody", notifyBody ?? "", RegistryValueKind.String);
