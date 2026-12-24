@@ -27,7 +27,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.2";
+        private const string LauncherVersion = "1.0.3";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -66,6 +66,8 @@ namespace DshLauncher
         private string notifyBody = "";
         private string lanIp = null;
         private List<LanAddr> lanAddrs = new List<LanAddr>();
+        private string tailscaleDnsName = null; // MagicDNS 域名，tailscale CLI 后台获取，失败为 null 只用 IP
+        private bool tailscaleDnsFetching = false;
         private bool syncingLanCombo = false;
         private bool remoteArgsApplied = false;
         private TcpListener lanListener = null;
@@ -75,6 +77,9 @@ namespace DshLauncher
         private bool remoteArgsBroken = false;
         private Label lblRemoteStatus;
         private Label lblRemoteUrl;
+        private Button btnCopyRemote;
+        private Button btnCopyRemoteIp;
+        private Button btnCheckLan;
         private Label lblPluginStatus;
         private Label lblNotifyHint;
         private Button btnPlugin;
@@ -180,7 +185,19 @@ namespace DshLauncher
                 RefreshStatus();
                 timer.Start();
                 if (startHidden) Hide();
-                if (setAutoStartDsh && !IsListening()) DoStart();
+                bool otherInstance = false;
+                try
+                {
+                    int ownPid = Process.GetCurrentProcess().Id;
+                    foreach (Process pr in Process.GetProcessesByName("DeepSeekLauncher"))
+                        if (pr.Id != ownPid) { otherInstance = true; break; }
+                    if (!otherInstance)
+                        foreach (Process pr in Process.GetProcessesByName("DeepSeekLauncher-test-tailscale"))
+                            if (pr.Id != ownPid) { otherInstance = true; break; }
+                }
+                catch { }
+                if (otherInstance) Log("检测到已有启动器实例运行，本实例仅显示界面，不自动启动/重启 DSH");
+                else if (setAutoStartDsh && !IsListening()) DoStart();
                 else if (setRemoteEnabled && IsListening() && !remoteArgsApplied) RestartForRemote();
                 if (ShowSettingsOnStart) StartPage = 1;
                 if (StartPage > 0) ShowPage(StartPage);
@@ -595,7 +612,22 @@ namespace DshLauncher
             public string Name;
             public int Rank;
             public bool HasGateway;
-            public override string ToString() { return Ip + "  (" + Name + ")"; }
+            public bool IsTailscale;
+            public string DnsName; // Tailscale MagicDNS 域名，可为 null
+            public override string ToString()
+            {
+                if (IsTailscale) return (string.IsNullOrEmpty(DnsName) ? Ip : DnsName) + "  (Tailscale)";
+                return Ip + "  (" + Name + ")";
+            }
+        }
+
+        // Tailscale 地址段 100.64.0.0/10
+        private static bool IsTailscaleIp(string ip)
+        {
+            IPAddress addr;
+            if (string.IsNullOrEmpty(ip) || !IPAddress.TryParse(ip, out addr)) return false;
+            byte[] b = addr.GetAddressBytes();
+            return b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
         }
 
         private Label MakeRemoteLabel(string text, int y, bool bold)
@@ -619,15 +651,16 @@ namespace DshLauncher
             title.Location = new Point(16, 14);
             pageRemote.Controls.Add(title);
 
-            tsRemote = AddToggle(pageRemote, "开启局域网访问", "同一 Wi-Fi 下的手机/电脑可用账号密码登录", 44, setRemoteEnabled,
+            tsRemote = AddToggle(pageRemote, "开启局域网访问", "同一 Wi-Fi 或 Tailscale 组网的手机/电脑可用账号密码登录", 44, setRemoteEnabled,
                 delegate(bool v) { OnRemoteToggle(v); });
 
             lblRemoteStatus = MakeRemoteLabel("局域网访问：未开启", 108, true);
             lblRemoteUrl = MakeRemoteLabel("", 130, false);
+            lblRemoteUrl.Size = new Size(402, 36);
             lblRemoteUrl.ForeColor = Color.FromArgb(0, 100, 200);
-            Button btnCopyRemote = new Button();
+            btnCopyRemote = new Button();
             btnCopyRemote.Text = "复制局域网地址";
-            btnCopyRemote.Location = new Point(16, 152);
+            btnCopyRemote.Location = new Point(16, 172);
             btnCopyRemote.Size = new Size(124, 28);
             btnCopyRemote.Click += delegate
             {
@@ -637,18 +670,30 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnCopyRemote);
 
-            Button btnCheckLan = new Button();
+            btnCopyRemoteIp = new Button();
+            btnCopyRemoteIp.Text = "复制 IP 地址";
+            btnCopyRemoteIp.Location = new Point(150, 172);
+            btnCopyRemoteIp.Size = new Size(124, 28);
+            btnCopyRemoteIp.Click += delegate
+            {
+                string url = LanIpUrl();
+                if (url == null) { Log("还没有可用的 IP 地址"); return; }
+                try { Clipboard.SetText(url + "/"); Log("已复制 IP 地址：" + url); } catch { }
+            };
+            pageRemote.Controls.Add(btnCopyRemoteIp);
+
+            btnCheckLan = new Button();
             btnCheckLan.Text = "检测访问";
-            btnCheckLan.Location = new Point(150, 152);
+            btnCheckLan.Location = new Point(150, 172);
             btnCheckLan.Size = new Size(124, 28);
             btnCheckLan.Click += delegate { CheckLanAccess(); };
             pageRemote.Controls.Add(btnCheckLan);
 
-            Label lblLanIp = MakeRemoteLabel("局域网地址：", 196, false);
+            Label lblLanIp = MakeRemoteLabel("访问地址：", 216, false);
             lblLanIp.Size = new Size(90, 20);
             cmbLanIp = new ComboBox();
             cmbLanIp.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbLanIp.Location = new Point(106, 192);
+            cmbLanIp.Location = new Point(106, 212);
             cmbLanIp.Size = new Size(246, 24);
             cmbLanIp.SelectedIndexChanged += delegate
             {
@@ -670,16 +715,16 @@ namespace DshLauncher
             pageRemote.Controls.Add(cmbLanIp);
             Button btnLanRefresh = new Button();
             btnLanRefresh.Text = "刷新";
-            btnLanRefresh.Location = new Point(358, 191);
+            btnLanRefresh.Location = new Point(358, 211);
             btnLanRefresh.Size = new Size(56, 26);
             btnLanRefresh.Click += delegate { ReloadLanIps(true); };
             pageRemote.Controls.Add(btnLanRefresh);
 
-            lblPluginStatus = MakeRemoteLabel("认证插件：检测中…", 232, true);
+            lblPluginStatus = MakeRemoteLabel("认证插件：检测中…", 252, true);
             lblPluginStatus.Size = new Size(270, 20);
             btnPlugin = new Button();
             btnPlugin.Text = "安装认证插件";
-            btnPlugin.Location = new Point(294, 228);
+            btnPlugin.Location = new Point(294, 248);
             btnPlugin.Size = new Size(124, 28);
             btnPlugin.Click += delegate
             {
@@ -687,10 +732,10 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnPlugin);
 
-            MakeRemoteLabel("地址变化通知", 266, true);
+            MakeRemoteLabel("地址变化通知", 286, true);
             cmbNotify = new ComboBox();
             cmbNotify.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbNotify.Location = new Point(16, 290);
+            cmbNotify.Location = new Point(16, 310);
             cmbNotify.Size = new Size(110, 24);
             foreach (string p in NotifyPresets) cmbNotify.Items.Add(p);
             cmbNotify.SelectedItem = notifyPreset;
@@ -704,27 +749,27 @@ namespace DshLauncher
             pageRemote.Controls.Add(cmbNotify);
 
             txtNotifyUrl = new TextBox();
-            txtNotifyUrl.Location = new Point(134, 290);
+            txtNotifyUrl.Location = new Point(134, 310);
             txtNotifyUrl.Size = new Size(284, 24);
             txtNotifyUrl.Text = notifyUrl;
             txtNotifyUrl.Leave += delegate { notifyUrl = txtNotifyUrl.Text.Trim(); SaveSettings(); };
             pageRemote.Controls.Add(txtNotifyUrl);
 
             txtNotifyBody = new TextBox();
-            txtNotifyBody.Location = new Point(16, 320);
+            txtNotifyBody.Location = new Point(16, 340);
             txtNotifyBody.Size = new Size(402, 24);
             txtNotifyBody.Text = notifyBody;
             txtNotifyBody.Leave += delegate { notifyBody = txtNotifyBody.Text; SaveSettings(); };
             pageRemote.Controls.Add(txtNotifyBody);
 
-            lblNotifyHint = MakeRemoteLabel("", 350, false);
+            lblNotifyHint = MakeRemoteLabel("", 370, false);
             lblNotifyHint.Size = new Size(402, 36);
             lblNotifyHint.ForeColor = Color.Gray;
             lblNotifyHint.Font = new Font("Microsoft YaHei UI", 8.5f);
 
             Button btnNotifySave = new Button();
             btnNotifySave.Text = "保存通知设置";
-            btnNotifySave.Location = new Point(16, 388);
+            btnNotifySave.Location = new Point(16, 408);
             btnNotifySave.Size = new Size(124, 28);
             btnNotifySave.Click += delegate
             {
@@ -737,18 +782,18 @@ namespace DshLauncher
 
             Button btnNotifyTest = new Button();
             btnNotifyTest.Text = "发送测试通知";
-            btnNotifyTest.Location = new Point(150, 388);
+            btnNotifyTest.Location = new Point(150, 408);
             btnNotifyTest.Size = new Size(124, 28);
             btnNotifyTest.Click += delegate
             {
                 notifyUrl = txtNotifyUrl.Text.Trim();
                 notifyBody = txtNotifyBody.Text;
                 SaveSettings();
-                SendNotifyAsync("DSH 启动器测试通知\n局域网地址：" + (LanUrl() ?? "（未开启局域网访问）"), LanUrl() ?? "");
+                SendNotifyAsync("DSH 启动器测试通知\n" + (LanUrlsText() ?? "（未开启局域网访问）"), LanUrl() ?? "");
             };
             pageRemote.Controls.Add(btnNotifyTest);
 
-            Label lblRemoteHint = MakeRemoteLabel("仅同一局域网可访问；首次使用请先在本机打开界面创建管理员。手机打不开时请允许 Windows 防火墙，并确认路由器未开启 AP 隔离。", 424, false);
+            Label lblRemoteHint = MakeRemoteLabel("仅同一局域网可访问；首次使用请先在本机打开界面创建管理员。手机打不开时请允许 Windows 防火墙，并确认路由器未开启 AP 隔离。", 444, false);
             lblRemoteHint.Size = new Size(402, 36);
             lblRemoteHint.ForeColor = Color.Gray;
             lblRemoteHint.Font = new Font("Microsoft YaHei UI", 8.5f);
@@ -775,7 +820,110 @@ namespace DshLauncher
 
         private string LanUrl()
         {
-            return string.IsNullOrEmpty(lanIp) ? null : "http://" + lanIp + ":" + port;
+            if (string.IsNullOrEmpty(lanIp)) return null;
+            string host = (IsTailscaleIp(lanIp) && !string.IsNullOrEmpty(tailscaleDnsName)) ? tailscaleDnsName : lanIp;
+            return "http://" + host + ":" + port;
+        }
+
+        private string LanIpUrl()
+        {
+            if (string.IsNullOrEmpty(lanIp)) return null;
+            return "http://" + lanIp + ":" + port;
+        }
+
+        private string LanDnsUrl()
+        {
+            if (!IsTailscaleIp(lanIp) || string.IsNullOrEmpty(tailscaleDnsName)) return null;
+            return "http://" + tailscaleDnsName + ":" + port;
+        }
+
+        // 通知/日志用：Tailscale 时域名和 IP 都带上，局域网时只有 IP 地址
+        private string LanUrlsText()
+        {
+            string dns = LanDnsUrl();
+            string ip = LanIpUrl();
+            if (dns != null) return "域名地址：" + dns + "/\nIP 地址：" + ip + "/";
+            return ip == null ? null : "局域网地址：" + ip + "/";
+        }
+
+        // 同步调 tailscale CLI 取 MagicDNS 域名（Self.DNSName），失败返回 null。
+        private static string QueryTailscaleDnsName()
+        {
+            try
+            {
+                string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe");
+                if (!File.Exists(exe)) return null;
+                ProcessStartInfo psi = new ProcessStartInfo(exe, "status --json");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process proc = Process.Start(psi))
+                {
+                    string output = proc.StandardOutput.ReadToEnd();
+                    if (!proc.WaitForExit(5000)) { try { proc.Kill(); } catch { } return null; }
+                    return ParseTailscaleDnsName(output);
+                }
+            }
+            catch { return null; }
+        }
+
+        // 后台获取域名并刷新界面；失败保持 null 只用 IP，不阻塞 UI。
+        private void FetchTailscaleDnsName()
+        {
+            if (tailscaleDnsFetching || !string.IsNullOrEmpty(tailscaleDnsName)) return;
+            tailscaleDnsFetching = true;
+            Thread t = new Thread(delegate()
+            {
+                string dns = QueryTailscaleDnsName();
+                tailscaleDnsFetching = false;
+                if (string.IsNullOrEmpty(dns)) return;
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        tailscaleDnsName = dns;
+                        foreach (LanAddr a in lanAddrs) if (a.IsTailscale) a.DnsName = dns;
+                        if (cmbLanIp != null)
+                        {
+                            syncingLanCombo = true;
+                            try
+                            {
+                                object sel = cmbLanIp.SelectedItem;
+                                cmbLanIp.Items.Clear();
+                                foreach (LanAddr a in lanAddrs) cmbLanIp.Items.Add(a);
+                                cmbLanIp.SelectedItem = sel;
+                            }
+                            finally { syncingLanCombo = false; }
+                        }
+                        Log("Tailscale 域名：" + dns);
+                        RefreshRemoteUi();
+                    });
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private static string ParseTailscaleDnsName(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            int self = json.IndexOf("\"Self\"");
+            if (self < 0) return null;
+            int key = json.IndexOf("\"DNSName\"", self);
+            if (key < 0) return null;
+            int colon = json.IndexOf(':', key);
+            if (colon < 0) return null;
+            int q1 = json.IndexOf('"', colon);
+            if (q1 < 0) return null;
+            int q2 = json.IndexOf('"', q1 + 1);
+            if (q2 < 0) return null;
+            string dns = json.Substring(q1 + 1, q2 - q1 - 1).Trim().TrimEnd('.');
+            if (dns.Length == 0 || dns.IndexOf('.') < 0) return null;
+            foreach (char c in dns)
+                if (!(char.IsLetterOrDigit(c) || c == '.' || c == '-')) return null;
+            return dns;
         }
 
         private void CheckLanAccess()
@@ -820,8 +968,9 @@ namespace DshLauncher
             {
                 probe = listening ? "未测试（没有局域网地址）" : "未测试（转发未监听）";
             }
-            string fw = CheckFirewallStatus();
-            bool fwOk = fw.StartsWith("已放行") || fw.StartsWith("未启用");
+            bool tsAddr = IsTailscaleIp(lanIp);
+            string fw = tsAddr ? "Tailscale 组网内访问，跳过局域网防火墙规则检测" : CheckFirewallStatus();
+            bool fwOk = tsAddr || fw.StartsWith("已放行") || fw.StartsWith("未启用");
             bool allOk = dsh && listening && probeOk && fwOk;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("局域网访问检测");
@@ -831,7 +980,7 @@ namespace DshLauncher
             sb.AppendLine("本机经局域网地址访问：" + probe);
             sb.AppendLine("Windows 防火墙：" + fw);
             sb.AppendLine();
-            if (url != null) sb.AppendLine("手机请连同一个 Wi-Fi 后打开：" + url + "/");
+            if (url != null) sb.AppendLine(tsAddr ? "手机请保持 Tailscale 开启后打开：" + url + "/" : "手机请连同一个 Wi-Fi 后打开：" + url + "/");
             if (allOk) sb.AppendLine("本机链路正常。若手机仍打不开，请检查路由器 AP 隔离/访客网络隔离，以及手机是否走了代理或 VPN。");
             else sb.AppendLine("存在异常项，请先按上面的提示处理（开启局域网访问、启动 DSH，或放行 Windows 防火墙）。");
             MessageBox.Show(this, sb.ToString(), "检测访问", MessageBoxButtons.OK, allOk ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
@@ -965,31 +1114,38 @@ namespace DshLauncher
                 foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
                 {
                     if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback || ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
                     string desc = (ni.Description ?? "") + " " + (ni.Name ?? "");
-                    if (Regex.IsMatch(desc, @"virtual|vmware|hyper-v|vbox|virtualbox|tap|tun|wintun|clash|tailscale|zerotier|docker|wsl|loopback|bluetooth|cfw", RegexOptions.IgnoreCase)) continue;
+                    bool isTailscale = desc.IndexOf("tailscale", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!isTailscale)
+                    {
+                        if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback || ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                        if (Regex.IsMatch(desc, @"virtual|vmware|hyper-v|vbox|virtualbox|tap|tun|wintun|clash|zerotier|docker|wsl|loopback|bluetooth|cfw", RegexOptions.IgnoreCase)) continue;
+                    }
                     IPInterfaceProperties props = ni.GetIPProperties();
                     bool hasGateway = false;
                     foreach (GatewayIPAddressInformation gw in props.GatewayAddresses)
                     {
                         if (gw.Address.AddressFamily == AddressFamily.InterNetwork) { hasGateway = true; break; }
                     }
-                    int rank = (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
+                    int rank = isTailscale ? 2 : ((ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
                         || ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet
                         || ni.NetworkInterfaceType == NetworkInterfaceType.GigabitEthernet
                         || ni.NetworkInterfaceType == NetworkInterfaceType.FastEthernetT
-                        || ni.NetworkInterfaceType == NetworkInterfaceType.FastEthernetFx) ? 0 : 1;
+                        || ni.NetworkInterfaceType == NetworkInterfaceType.FastEthernetFx) ? 0 : 1);
                     foreach (UnicastIPAddressInformation ua in props.UnicastAddresses)
                     {
                         if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                         if (IPAddress.IsLoopback(ua.Address)) continue;
                         byte[] b = ua.Address.GetAddressBytes();
                         if (b[0] == 169 && b[1] == 254) continue;
+                        if (isTailscale && !IsTailscaleIp(ua.Address.ToString())) continue;
                         LanAddr a = new LanAddr();
                         a.Ip = ua.Address.ToString();
                         a.Name = ni.Name;
-                        a.HasGateway = hasGateway;
+                        a.HasGateway = hasGateway && !isTailscale;
                         a.Rank = rank;
+                        a.IsTailscale = isTailscale;
+                        if (isTailscale) a.DnsName = tailscaleDnsName;
                         bool dup = false;
                         foreach (LanAddr e in list) if (e.Ip == a.Ip) { dup = true; break; }
                         if (!dup) list.Add(a);
@@ -1034,6 +1190,7 @@ namespace DshLauncher
                 if (oldIp != null) Log("局域网地址已更新：" + (lanIp ?? "无可用地址"));
             }
             RefreshRemoteUi();
+            FetchTailscaleDnsName();
             if (interactive && setRemoteEnabled && oldIp != lanIp && lanIp != null && IsListening() && !busy)
             {
                 if (MessageBox.Show("检测到局域网地址变化，需要重启 DSH 才能生效。\n\n是否现在重启？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
@@ -1052,7 +1209,18 @@ namespace DshLauncher
             else if (!string.IsNullOrEmpty(lanForwardError)) lblRemoteStatus.Text = "局域网访问：监听启动失败（" + lanForwardError + "）";
             else if (IsListening()) lblRemoteStatus.Text = "局域网访问：等待生效（请重启 DSH）";
             else lblRemoteStatus.Text = "局域网访问：已开启（启动 DSH 后生效）";
-            lblRemoteUrl.Text = (setRemoteEnabled && url != null) ? url + "/" : "";
+            string dnsUrl = LanDnsUrl();
+            if (setRemoteEnabled && dnsUrl != null)
+                lblRemoteUrl.Text = dnsUrl + "/\n" + LanIpUrl() + "/";
+            else
+                lblRemoteUrl.Text = (setRemoteEnabled && url != null) ? url + "/" : "";
+            if (btnCopyRemote != null)
+            {
+                bool dual = dnsUrl != null;
+                btnCopyRemote.Text = dual ? "复制域名地址" : "复制局域网地址";
+                btnCopyRemoteIp.Visible = dual;
+                btnCheckLan.Location = new Point(dual ? 284 : 150, 172);
+            }
             string ver = PluginVersion();
             lblPluginStatus.Text = ver != null ? "认证插件：已安装 " + ver : "认证插件：未安装";
             btnPlugin.Text = ver != null ? "卸载认证插件" : "安装认证插件";
@@ -1085,7 +1253,7 @@ namespace DshLauncher
                 remoteArgsBroken = false;
                 EnsurePluginLanConfig();
                 SaveSettings();
-                Log("局域网访问已开启，地址：" + LanUrl() + "/");
+                Log("局域网访问已开启，地址：\n" + LanUrlsText());
                 if (IsListening())
                 {
                     if (remoteArgsApplied)
@@ -1120,7 +1288,21 @@ namespace DshLauncher
         private string RemoteArgs()
         {
             if (!setRemoteEnabled || string.IsNullOrEmpty(lanIp) || remoteArgsBroken) return "";
-            return " --trusted-host " + lanIp + ":" + port + " --public-url http://" + lanIp + ":" + port + "/";
+            if (IsTailscaleIp(lanIp) && string.IsNullOrEmpty(tailscaleDnsName))
+            {
+                // 启动 DSH 前同步补取域名，避免后台获取未完成时 trusted-host 缺域名
+                tailscaleDnsName = QueryTailscaleDnsName();
+                if (!string.IsNullOrEmpty(tailscaleDnsName))
+                    foreach (LanAddr a in lanAddrs) if (a.IsTailscale) a.DnsName = tailscaleDnsName;
+            }
+            string args = " --trusted-host " + lanIp + ":" + port;
+            string host = lanIp;
+            if (IsTailscaleIp(lanIp) && !string.IsNullOrEmpty(tailscaleDnsName))
+            {
+                args += " --trusted-host " + tailscaleDnsName + ":" + port;
+                host = tailscaleDnsName;
+            }
+            return args + " --public-url http://" + host + ":" + port + "/";
         }
 
         private void StartLanForwarder()
@@ -1138,7 +1320,7 @@ namespace DshLauncher
                 Thread t = new Thread(delegate() { LanAcceptLoop(listener); });
                 t.IsBackground = true;
                 t.Start();
-                Log("局域网访问已监听 " + LanUrl() + "/");
+                Log("局域网访问已监听：\n" + LanUrlsText());
             }
             catch (Exception ex)
             {
@@ -1454,14 +1636,15 @@ namespace DshLauncher
         private void NotifyLanUrl()
         {
             string url = LanUrl();
-            if (url == null || url == lastNotifiedUrl) return;
+            string urlsText = LanUrlsText();
+            if (url == null || urlsText == lastNotifiedUrl) return;
             if (string.IsNullOrEmpty(notifyUrl))
             {
                 Log("未配置通知地址，局域网地址变化不会推送");
-                lastNotifiedUrl = url;
+                lastNotifiedUrl = urlsText;
                 return;
             }
-            lastNotifiedUrl = url;
+            lastNotifiedUrl = urlsText;
             Thread t = new Thread(delegate()
             {
                 // 等局域网转发就绪再发；超时也照样发。
@@ -1486,7 +1669,7 @@ namespace DshLauncher
                     catch { }
                     Thread.Sleep(2000);
                 }
-                SendNotify("DSH 局域网地址已更新：\n" + url + "/\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), url);
+                SendNotify("DSH 远程访问地址：\n" + urlsText + "\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), url);
             });
             t.IsBackground = true;
             t.Start();
@@ -3128,7 +3311,7 @@ namespace DshLauncher
                         StartLanForwarder();
                         if (lanForwarding)
                         {
-                            Log("局域网地址：" + LanUrl() + "/");
+                            Log("局域网地址：\n" + LanUrlsText());
                             NotifyLanUrl();
                         }
                     }
