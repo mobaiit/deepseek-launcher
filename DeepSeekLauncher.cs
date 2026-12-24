@@ -81,6 +81,10 @@ namespace DshLauncher
         private Button btnCopyRemoteIp;
         private Button btnCheckLan;
         private Label lblPluginStatus;
+        private Label lblTailscaleStatus;
+        private Button btnTailscale;
+        private int tailscaleState = 0; // 0 检测中 1 未安装 2 已安装未连接 3 已连接
+        private bool tailscaleBusy = false;
         private Label lblNotifyHint;
         private Button btnPlugin;
         private ComboBox cmbLanIp;
@@ -147,6 +151,7 @@ namespace DshLauncher
             pageSettings.Visible = false;
             content.Controls.Add(pageSettings);
             pageRemote = new Panel();
+            pageRemote.AutoScroll = true;
             pageRemote.Dock = DockStyle.Fill;
             pageRemote.BackColor = Color.FromArgb(250, 251, 252);
             pageRemote.Visible = false;
@@ -717,14 +722,24 @@ namespace DshLauncher
             btnLanRefresh.Text = "刷新";
             btnLanRefresh.Location = new Point(358, 211);
             btnLanRefresh.Size = new Size(56, 26);
-            btnLanRefresh.Click += delegate { ReloadLanIps(true); };
+            btnLanRefresh.Click += delegate { ReloadLanIps(true); RefreshTailscaleStatus(); };
             pageRemote.Controls.Add(btnLanRefresh);
 
-            lblPluginStatus = MakeRemoteLabel("认证插件：检测中…", 252, true);
+            lblTailscaleStatus = MakeRemoteLabel("Tailscale：检测中…", 252, true);
+            lblTailscaleStatus.Size = new Size(270, 20);
+            btnTailscale = new Button();
+            btnTailscale.Text = "一键安装 Tailscale";
+            btnTailscale.Location = new Point(294, 248);
+            btnTailscale.Size = new Size(124, 28);
+            btnTailscale.Visible = false;
+            btnTailscale.Click += delegate { OnTailscaleButton(); };
+            pageRemote.Controls.Add(btnTailscale);
+
+            lblPluginStatus = MakeRemoteLabel("认证插件：检测中…", 286, true);
             lblPluginStatus.Size = new Size(270, 20);
             btnPlugin = new Button();
             btnPlugin.Text = "安装认证插件";
-            btnPlugin.Location = new Point(294, 248);
+            btnPlugin.Location = new Point(294, 282);
             btnPlugin.Size = new Size(124, 28);
             btnPlugin.Click += delegate
             {
@@ -732,10 +747,10 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnPlugin);
 
-            MakeRemoteLabel("地址变化通知", 286, true);
+            MakeRemoteLabel("地址变化通知", 320, true);
             cmbNotify = new ComboBox();
             cmbNotify.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbNotify.Location = new Point(16, 310);
+            cmbNotify.Location = new Point(16, 344);
             cmbNotify.Size = new Size(110, 24);
             foreach (string p in NotifyPresets) cmbNotify.Items.Add(p);
             cmbNotify.SelectedItem = notifyPreset;
@@ -749,27 +764,27 @@ namespace DshLauncher
             pageRemote.Controls.Add(cmbNotify);
 
             txtNotifyUrl = new TextBox();
-            txtNotifyUrl.Location = new Point(134, 310);
+            txtNotifyUrl.Location = new Point(134, 344);
             txtNotifyUrl.Size = new Size(284, 24);
             txtNotifyUrl.Text = notifyUrl;
             txtNotifyUrl.Leave += delegate { notifyUrl = txtNotifyUrl.Text.Trim(); SaveSettings(); };
             pageRemote.Controls.Add(txtNotifyUrl);
 
             txtNotifyBody = new TextBox();
-            txtNotifyBody.Location = new Point(16, 340);
+            txtNotifyBody.Location = new Point(16, 374);
             txtNotifyBody.Size = new Size(402, 24);
             txtNotifyBody.Text = notifyBody;
             txtNotifyBody.Leave += delegate { notifyBody = txtNotifyBody.Text; SaveSettings(); };
             pageRemote.Controls.Add(txtNotifyBody);
 
-            lblNotifyHint = MakeRemoteLabel("", 370, false);
+            lblNotifyHint = MakeRemoteLabel("", 404, false);
             lblNotifyHint.Size = new Size(402, 36);
             lblNotifyHint.ForeColor = Color.Gray;
             lblNotifyHint.Font = new Font("Microsoft YaHei UI", 8.5f);
 
             Button btnNotifySave = new Button();
             btnNotifySave.Text = "保存通知设置";
-            btnNotifySave.Location = new Point(16, 408);
+            btnNotifySave.Location = new Point(16, 442);
             btnNotifySave.Size = new Size(124, 28);
             btnNotifySave.Click += delegate
             {
@@ -782,7 +797,7 @@ namespace DshLauncher
 
             Button btnNotifyTest = new Button();
             btnNotifyTest.Text = "发送测试通知";
-            btnNotifyTest.Location = new Point(150, 408);
+            btnNotifyTest.Location = new Point(150, 442);
             btnNotifyTest.Size = new Size(124, 28);
             btnNotifyTest.Click += delegate
             {
@@ -793,7 +808,7 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnNotifyTest);
 
-            Label lblRemoteHint = MakeRemoteLabel("仅同一局域网可访问；首次使用请先在本机打开界面创建管理员。手机打不开时请允许 Windows 防火墙，并确认路由器未开启 AP 隔离。", 444, false);
+            Label lblRemoteHint = MakeRemoteLabel("仅同一局域网可访问；首次使用请先在本机打开界面创建管理员。手机打不开时请允许 Windows 防火墙，并确认路由器未开启 AP 隔离。", 478, false);
             lblRemoteHint.Size = new Size(402, 36);
             lblRemoteHint.ForeColor = Color.Gray;
             lblRemoteHint.Font = new Font("Microsoft YaHei UI", 8.5f);
@@ -801,6 +816,7 @@ namespace DshLauncher
             RefreshNotifyHint();
             ReloadLanIps(false);
             RefreshRemoteUi();
+            RefreshTailscaleStatus();
         }
 
         private void RefreshNotifyHint()
@@ -866,6 +882,180 @@ namespace DshLauncher
                 }
             }
             catch { return null; }
+        }
+
+
+        private static string TailscaleExePath()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe");
+        }
+
+        // 0 检测中 1 未安装 2 已安装未登录/未连接 3 已连接
+        private static int DetectTailscaleState()
+        {
+            string exe = TailscaleExePath();
+            if (!File.Exists(exe)) return 1;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exe, "status --json");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process proc = Process.Start(psi))
+                {
+                    string output = proc.StandardOutput.ReadToEnd();
+                    if (!proc.WaitForExit(5000)) { try { proc.Kill(); } catch { } return 2; }
+                    if (output.IndexOf("\"BackendState\": \"Running\"") >= 0 || output.IndexOf("\"BackendState\":\"Running\"") >= 0) return 3;
+                    return 2;
+                }
+            }
+            catch { return 2; }
+        }
+
+        private void RefreshTailscaleStatus()
+        {
+            if (lblTailscaleStatus == null || tailscaleBusy) return;
+            Thread t = new Thread(delegate()
+            {
+                int state = DetectTailscaleState();
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        tailscaleState = state;
+                        if (lblTailscaleStatus == null) return;
+                        if (state == 1)
+                        {
+                            lblTailscaleStatus.Text = "未检测到 Tailscale，Tailscale 远程访问不可用";
+                            lblTailscaleStatus.Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+                            btnTailscale.Text = "一键安装 Tailscale";
+                            btnTailscale.Visible = true;
+                            btnTailscale.Enabled = true;
+                        }
+                        else if (state == 2)
+                        {
+                            lblTailscaleStatus.Text = "Tailscale 已安装，未登录/未连接";
+                            btnTailscale.Text = "打开 Tailscale 登录";
+                            btnTailscale.Visible = true;
+                            btnTailscale.Enabled = true;
+                        }
+                        else
+                        {
+                            lblTailscaleStatus.Text = "Tailscale：已连接" + (string.IsNullOrEmpty(tailscaleDnsName) ? "" : "（" + tailscaleDnsName + "）");
+                            btnTailscale.Visible = false;
+                        }
+                    });
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void OnTailscaleButton()
+        {
+            if (tailscaleState == 1) InstallTailscale();
+            else OpenTailscaleLogin();
+        }
+
+        private void OpenTailscaleLogin()
+        {
+            try
+            {
+                string gui = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale-ipn.exe");
+                if (File.Exists(gui)) Process.Start(gui);
+                else Process.Start(TailscaleExePath(), "up");
+                Log("已打开 Tailscale，请登录与手机相同的账号");
+            }
+            catch (Exception ex) { Log("打开 Tailscale 失败：" + ex.Message); }
+        }
+
+        // 一键安装：官方地址下载到数据目录，校验签名后静默安装（UAC 由系统弹窗）。
+        private void InstallTailscale()
+        {
+            if (tailscaleBusy) return;
+            tailscaleBusy = true;
+            btnTailscale.Enabled = false;
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    string dir = LauncherDataDir();
+                    Directory.CreateDirectory(dir);
+                    string setup = Path.Combine(dir, "tailscale-setup-latest.exe");
+                    SetTailscaleStatusText("正在下载 Tailscale 安装包…");
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Headers.Add("User-Agent", "DeepSeekLauncher");
+                        wc.DownloadProgressChanged += delegate(object sender, DownloadProgressChangedEventArgs e)
+                        {
+                            SetTailscaleStatusText("正在下载 Tailscale 安装包… " + e.ProgressPercentage + "%");
+                        };
+                        wc.DownloadFileAsync(new Uri("https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe"), setup);
+                        while (wc.IsBusy) Thread.Sleep(200);
+                    }
+                    if (!File.Exists(setup) || new FileInfo(setup).Length < 100000)
+                        throw new Exception("安装包下载不完整");
+                    try
+                    {
+                        System.Security.Cryptography.X509Certificates.X509Certificate cert =
+                            System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(setup);
+                        if (cert == null || cert.Subject.IndexOf("Tailscale", StringComparison.OrdinalIgnoreCase) < 0)
+                            throw new Exception("安装包签名校验未通过");
+                    }
+                    catch (System.Security.Cryptography.CryptographicException)
+                    {
+                        throw new Exception("安装包签名校验未通过");
+                    }
+                    SetTailscaleStatusText("正在安装 Tailscale，请在系统弹窗确认…");
+                    ProcessStartInfo psi = new ProcessStartInfo(setup, "/quiet /norestart");
+                    psi.UseShellExecute = true;
+                    psi.Verb = "runas";
+                    using (Process proc = Process.Start(psi))
+                    {
+                        proc.WaitForExit();
+                    }
+                    tailscaleBusy = false;
+                    int state = DetectTailscaleState();
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            Log(state == 1 ? "Tailscale 安装未完成，可重试一键安装" : "Tailscale 安装完成，请登录与手机相同的账号");
+                            RefreshTailscaleStatus();
+                            ReloadLanIps(true);
+                            if (state != 1) OpenTailscaleLogin();
+                        });
+                    }
+                    catch { }
+                }
+                catch (Exception ex)
+                {
+                    tailscaleBusy = false;
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            Log("一键安装 Tailscale 失败：" + ex.Message);
+                            MessageBox.Show(this, "一键安装 Tailscale 失败：" + ex.Message + "\n可到 tailscale.com/download 手动下载安装。", "DeepSeek 启动器", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            RefreshTailscaleStatus();
+                        });
+                    }
+                    catch { }
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void SetTailscaleStatusText(string text)
+        {
+            try
+            {
+                BeginInvoke((MethodInvoker)delegate { if (lblTailscaleStatus != null) lblTailscaleStatus.Text = text; });
+            }
+            catch { }
         }
 
         // 后台获取域名并刷新界面；失败保持 null 只用 IP，不阻塞 UI。
