@@ -28,7 +28,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.5";
+        private const string LauncherVersion = "1.0.4";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -71,6 +71,7 @@ namespace DshLauncher
         private bool tailscaleDnsFetching = false;
         private bool syncingLanCombo = false;
         private bool remoteArgsApplied = false;
+        private TcpListener lanListener = null;
         private volatile bool lanForwarding = false;
         private string lanForwardError = null;
         private string lastNotifiedUrl = null;
@@ -208,31 +209,24 @@ namespace DshLauncher
                 else if (setAutoStartDsh && !IsListening()) DoStart();
                 else if (setRemoteEnabled && IsListening() && !remoteArgsApplied)
                 {
-                    // 更新重启/手动重开启动器时，DSH 可能已带正确的远程参数在跑
-                    // （直接监听选中地址），先查进程命令行确认。
-                    int remoteState = RunningDshRemoteState();
-                    if (remoteState == 1)
+                    // 更新重启/手动重开启动器时，DSH 可能已带正确的远程参数在跑：
+                    // 先查进程命令行，参数齐全就只恢复转发监听，不重启 DSH。
+                    if (RunningDshHasRemoteArgs())
                     {
                         remoteArgsApplied = true;
                         StartLanForwarder();
                         lastNotifiedUrl = LanUrlsText();
-                        Log("检测到 DSH 已带远程参数运行，不重启，远程访问正常：\n" + LanUrlsText());
+                        Log("检测到 DSH 已带远程参数运行，不重启，远程访问已恢复：\n" + LanUrlsText());
                         RefreshRemoteUi();
-                    }
-                    else if (remoteState == 0)
-                    {
-                        // 确证正在跑的 DSH 参数不对（如旧版只监听本机），
-                        // 重启一次让它直接监听选中地址，之后启动器退出也能连。
-                        Log("检测到 DSH 未直接监听远程地址，重启 DSH 使远程访问生效…");
-                        RestartForRemote();
                     }
                     else
                     {
-                        // 查不到不等于参数不对（WMI 失败、域名暂时取不到、
-                        // 保存的地址暂时枚举不到都会误判）。不杀正在运行的 DSH。
+                        // 查不到/对不上不等于参数不对（WMI 失败、域名暂时取不到、
+                        // 保存的地址暂时枚举不到都会误判）。不杀正在运行的 DSH，
+                        // 只恢复转发；远程若不通，用户手动重启 DSH 即可。
                         StartLanForwarder();
                         lastNotifiedUrl = LanUrlsText();
-                        Log("检测到 DSH 正在运行，但远程参数未确认，未重启 DSH。\n如手机连不上，请手动点「重启」让远程参数生效。");
+                        Log("检测到 DSH 正在运行，但远程参数未确认，未重启 DSH，远程转发已恢复。\n如手机连不上，请手动点「重启」让远程参数生效。");
                         RefreshRemoteUi();
                     }
                 }
@@ -1206,7 +1200,7 @@ namespace DshLauncher
             }
             else
             {
-                probe = listening ? "未测试（没有局域网地址）" : "未测试（DSH 未监听远程地址）";
+                probe = listening ? "未测试（没有局域网地址）" : "未测试（转发未监听）";
             }
             bool tsAddr = IsTailscaleIp(lanIp);
             string fw = tsAddr ? "Tailscale 组网内访问，跳过局域网防火墙规则检测" : CheckFirewallStatus();
@@ -1216,7 +1210,7 @@ namespace DshLauncher
             sb.AppendLine("局域网访问检测");
             sb.AppendLine();
             sb.AppendLine("DSH 服务：" + (dsh ? "运行中" : "未运行"));
-            sb.AppendLine("远程监听：" + (listening ? "DSH 直接监听 " + (url ?? "") : "未监听"));
+            sb.AppendLine("局域网转发：" + (listening ? "监听 " + (url ?? "") : "未监听"));
             sb.AppendLine("本机经局域网地址访问：" + probe);
             sb.AppendLine("Windows 防火墙：" + fw);
             sb.AppendLine();
@@ -1477,7 +1471,7 @@ namespace DshLauncher
             lblPluginStatus.Text = ver != null ? "认证插件：已安装 " + ver : "认证插件：未安装";
             btnPlugin.Text = ver != null ? "卸载认证插件" : "安装认证插件";
             if (lblUrl != null && IsListening())
-                lblUrl.Text = (setRemoteEnabled && lanForwarding && url != null) ? url : "http://127.0.0.1:" + port;
+                lblUrl.Text = "http://127.0.0.1:" + port + (setRemoteEnabled && lanForwarding && url != null ? "   局域网：" + url : "");
         }
 
         private void OnRemoteToggle(bool v)
@@ -1525,38 +1519,27 @@ namespace DshLauncher
                 setRemoteEnabled = false;
                 SaveSettings();
                 StopLanForwarder();
-                if (IsListening() && remoteArgsApplied)
-                {
-                    if (MessageBox.Show("DSH 正在直接监听远程地址，关闭局域网访问需要重启 DSH 才能回到本机监听（当前会话会断开）。\n\n是否现在重启？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                        RestartForRemote();
-                    else
-                        Log("局域网访问将在下次启动 DSH 时关闭");
-                }
-                else Log("局域网访问已关闭");
+                Log("局域网访问已关闭，DSH 本地运行不受影响");
             }
             RefreshRemoteUi();
         }
 
         // 查正在运行的 DSH 进程命令行是否已含当前远程参数
-        // （--host、--trusted-host 含 IP 与域名、--public-url 一致）。
-        // 返回 1=参数齐全，0=查到了 DSH 但参数不对（确证），-1=查不到（不确证）。
-        private int RunningDshRemoteState()
+        // （--trusted-host 含 IP 与域名、--public-url 一致）。查不到返回 false。
+        private bool RunningDshHasRemoteArgs()
         {
             string expected = RemoteArgs();
-            if (string.IsNullOrEmpty(expected)) return -1;
-            bool found = false;
+            if (string.IsNullOrEmpty(expected)) return false;
             string[] parts = expected.Split(new[] { " --" }, StringSplitOptions.RemoveEmptyEntries);
             try
             {
                 using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
-                    "SELECT CommandLine FROM Win32_Process WHERE CommandLine LIKE '%bin.js%web%'"))
+                    "SELECT CommandLine FROM Win32_Process WHERE CommandLine LIKE '%--trusted-host%'"))
                 {
                     foreach (ManagementObject mo in searcher.Get())
                     {
                         string cmd = mo["CommandLine"] as string;
                         if (string.IsNullOrEmpty(cmd)) continue;
-                        if (cmd.IndexOf("--port " + port, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                        found = true;
                         cmd = cmd.Replace("\"", "");
                         bool all = true;
                         foreach (string part in parts)
@@ -1564,12 +1547,12 @@ namespace DshLauncher
                             string token = "--" + part.Trim();
                             if (cmd.IndexOf(token, StringComparison.OrdinalIgnoreCase) < 0) { all = false; break; }
                         }
-                        if (all) return 1;
+                        if (all) return true;
                     }
                 }
             }
-            catch { return -1; }
-            return found ? 0 : -1;
+            catch { }
+            return false;
         }
 
         private void RestartForRemote()
@@ -1589,7 +1572,7 @@ namespace DshLauncher
                 if (!string.IsNullOrEmpty(tailscaleDnsName))
                     foreach (LanAddr a in lanAddrs) if (a.IsTailscale) a.DnsName = tailscaleDnsName;
             }
-            string args = " --host " + lanIp + " --trusted-host " + lanIp + ":" + port;
+            string args = " --trusted-host " + lanIp + ":" + port;
             string host = lanIp;
             if (IsTailscaleIp(lanIp) && !string.IsNullOrEmpty(tailscaleDnsName))
             {
@@ -1599,20 +1582,92 @@ namespace DshLauncher
             return args + " --public-url http://" + host + ":" + port + "/";
         }
 
-        // DSH 已通过 --host 直接监听选中的局域网/Tailscale 地址，
-        // 启动器不再转发；这里只确认监听存在并更新状态。
         private void StartLanForwarder()
         {
+            StopLanForwarder();
             lanForwardError = null;
-            lanForwarding = setRemoteEnabled && !string.IsNullOrEmpty(lanIp) && !remoteArgsBroken && LanListenerAlive();
-            if (lanForwarding) Log("远程访问已监听（DSH 直接监听）：\n" + LanUrlsText());
+            if (!setRemoteEnabled || string.IsNullOrEmpty(lanIp) || remoteArgsBroken) return;
+            if (!IsListening()) return;
+            try
+            {
+                TcpListener listener = new TcpListener(IPAddress.Parse(lanIp), port);
+                listener.Start();
+                lanListener = listener;
+                lanForwarding = true;
+                Thread t = new Thread(delegate() { LanAcceptLoop(listener); });
+                t.IsBackground = true;
+                t.Start();
+                Log("局域网访问已监听：\n" + LanUrlsText());
+            }
+            catch (Exception ex)
+            {
+                lanForwarding = false;
+                lanListener = null;
+                lanForwardError = ex.Message;
+                Log("局域网监听启动失败：" + ex.Message + "（端口可能被占用）");
+            }
             RefreshRemoteUi();
         }
 
         private void StopLanForwarder()
         {
             lanForwarding = false;
+            try { if (lanListener != null) lanListener.Stop(); } catch { }
+            lanListener = null;
             if (lblRemoteStatus != null) RefreshRemoteUi();
+        }
+
+        private void LanAcceptLoop(TcpListener listener)
+        {
+            while (lanForwarding)
+            {
+                TcpClient client;
+                try { client = listener.AcceptTcpClient(); }
+                catch { break; }
+                ThreadPool.QueueUserWorkItem(delegate(object state) { HandleLanClient((TcpClient)state); }, client);
+            }
+        }
+
+        private void HandleLanClient(TcpClient client)
+        {
+            using (client)
+            {
+                TcpClient upstream = null;
+                try
+                {
+                    upstream = new TcpClient();
+                    upstream.Connect(IPAddress.Loopback, port);
+                    NetworkStream cs = client.GetStream();
+                    NetworkStream us = upstream.GetStream();
+                    Thread back = new Thread(delegate()
+                    {
+                        CopyStream(us, cs);
+                        try { client.Client.Shutdown(SocketShutdown.Send); } catch { }
+                    });
+                    back.IsBackground = true;
+                    back.Start();
+                    CopyStream(cs, us);
+                    try { upstream.Client.Shutdown(SocketShutdown.Send); } catch { }
+                    back.Join(3000);
+                }
+                catch { }
+                finally
+                {
+                    try { if (upstream != null) upstream.Close(); } catch { }
+                }
+            }
+        }
+
+        private static void CopyStream(Stream from, Stream to)
+        {
+            try
+            {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = from.Read(buf, 0, buf.Length)) > 0) to.Write(buf, 0, n);
+            }
+            catch { }
+            try { to.Flush(); } catch { }
         }
 
         private string PluginPackageJson()
@@ -2136,9 +2191,8 @@ namespace DshLauncher
             {
                 foreach (IPEndPoint ep in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
                 {
-                    // 本机模式 DSH 监听 loopback；远程模式 DSH 直接监听选中的局域网/Tailscale 地址。
-                    if (ep.Port == port && (IPAddress.IsLoopback(ep.Address) ||
-                        (!string.IsNullOrEmpty(lanIp) && ep.Address.ToString() == lanIp))) return true;
+                    // 远程模式会在局域网 IP 上再开一个转发监听；这里只认 DSH 的 loopback 监听。
+                    if (ep.Port == port && IPAddress.IsLoopback(ep.Address)) return true;
                 }
             }
             catch { }
@@ -3527,8 +3581,8 @@ namespace DshLauncher
                     watchdogFails = 0;
                     watchdogNext = DateTime.MinValue;
                     Log("已启动（PID " + cachedPid + "）");
+                    Log("本地地址：http://127.0.0.1:" + port);
                     remoteArgsApplied = usedRemoteArgs && !remoteArgsBroken;
-                    Log("本地地址：" + (remoteArgsApplied && LanUrl() != null ? LanUrl() : "http://127.0.0.1:" + port));
                     if (remoteArgsApplied)
                     {
                         StartLanForwarder();
@@ -3627,7 +3681,7 @@ namespace DshLauncher
                 Thread.Sleep(100);
             }
             PumpLog();
-            currentUrl = capturedUrl != null ? capturedUrl : ((setRemoteEnabled && LanUrl() != null) ? LanUrl() : "http://127.0.0.1:" + port);
+            currentUrl = capturedUrl != null ? capturedUrl : "http://127.0.0.1:" + port;
             cachedPid = FindPid();
             Dbg("pid=" + cachedPid + " url=" + currentUrl);
             return true;
@@ -4216,7 +4270,7 @@ namespace DshLauncher
                 {
                     lblStatus.Text = txt;
                     lblStatus.ForeColor = Color.FromArgb(0, 128, 0);
-                    lblUrl.Text = (setRemoteEnabled && lanForwarding && LanUrl() != null) ? LanUrl() : "http://127.0.0.1:" + port;
+                    lblUrl.Text = "http://127.0.0.1:" + port + (setRemoteEnabled && lanForwarding && LanUrl() != null ? "   局域网：" + LanUrl() : "");
                     btnStart.Enabled = false;
                     btnRestart.Enabled = true;
                     btnStop.Enabled = true;
