@@ -28,7 +28,7 @@ namespace DshLauncher
 
     public class MainForm : Form
     {
-        private const string LauncherVersion = "1.0.4";
+        private const string LauncherVersion = "1.0.5";
         private int port = 3080;
         private Label lblStatus;
         private Label lblUrl;
@@ -84,6 +84,9 @@ namespace DshLauncher
         private Label lblPluginStatus;
         private Label lblTailscaleStatus;
         private Button btnTailscale;
+        private Button btnTailscaleUninstall;
+        private bool tailscaleChecking = false;
+        private int tailscaleRecheckTicks = 0;
         private int tailscaleState = 0; // 0 检测中 1 未安装 2 已安装未连接 3 已连接
         private bool tailscaleBusy = false;
         private Label lblNotifyHint;
@@ -186,12 +189,20 @@ namespace DshLauncher
 
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 2000;
-            timer.Tick += delegate { RefreshStatus(); PumpLog(); PeriodicUpdateCheck(); };
+            timer.Tick += delegate
+            {
+                RefreshStatus(); PumpLog(); PeriodicUpdateCheck();
+                // Tailscale 状态每约 15 秒复检一次（后台线程，CLI 卡住也有超时兜底）
+                if (++tailscaleRecheckTicks >= 8) { tailscaleRecheckTicks = 0; RefreshTailscaleStatus(); }
+            };
             Shown += delegate
             {
                 EnsurePathShim();
                 if (setRemoteEnabled && PluginInstalled()) EnsurePluginLanConfig();
                 RefreshStatus();
+                // 窗口句柄就绪后再检测一次：构建期 BeginInvoke 可能因句柄未创建失败，
+                // 导致 Tailscale 状态一直停在「检测中」。
+                RefreshTailscaleStatus();
                 timer.Start();
                 if (startHidden) Hide();
                 bool otherInstance = false;
@@ -760,15 +771,23 @@ namespace DshLauncher
             pageRemote.Controls.Add(btnLanRefresh);
 
             lblTailscaleStatus = MakeRemoteLabel("Tailscale：检测中…", 252, true);
-            lblTailscaleStatus.Size = new Size(270, 20);
+            lblTailscaleStatus.Size = new Size(168, 20);
             btnTailscale = new Button();
-            btnTailscale.Text = "一键安装 Tailscale";
-            btnTailscale.Location = new Point(294, 248);
-            btnTailscale.Size = new Size(124, 28);
+            btnTailscale.Text = "快捷安装";
+            btnTailscale.Location = new Point(190, 248);
+            btnTailscale.Size = new Size(110, 28);
             btnTailscale.Font = new Font("Microsoft YaHei UI", 8.5f);
             btnTailscale.Visible = false;
             btnTailscale.Click += delegate { OnTailscaleButton(); };
             pageRemote.Controls.Add(btnTailscale);
+            btnTailscaleUninstall = new Button();
+            btnTailscaleUninstall.Text = "卸载 Tailscale";
+            btnTailscaleUninstall.Location = new Point(308, 248);
+            btnTailscaleUninstall.Size = new Size(110, 28);
+            btnTailscaleUninstall.Font = new Font("Microsoft YaHei UI", 8.5f);
+            btnTailscaleUninstall.Visible = false;
+            btnTailscaleUninstall.Click += delegate { UninstallTailscale(); };
+            pageRemote.Controls.Add(btnTailscaleUninstall);
 
             lblPluginStatus = MakeRemoteLabel("认证插件：检测中…", 286, true);
             lblPluginStatus.Size = new Size(270, 20);
@@ -843,8 +862,8 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnNotifyTest);
 
-            lblRemoteHint = MakeRemoteLabel("首次使用请先在本机打开界面创建管理员。局域网打不开时请允许 Windows 防火墙，并确认路由器未开启 AP 隔离；Tailscale 访问需手机与电脑登录同一账号。", 478, false);
-            lblRemoteHint.Size = new Size(402, 36);
+            lblRemoteHint = MakeRemoteLabel("启动器仅提供 Tailscale 快捷安装/卸载入口，不管理其账号与连接。首次使用请先在本机创建管理员；局域网打不开请允许防火墙、关闭 AP 隔离。", 474, false);
+            lblRemoteHint.Size = new Size(402, 34);
             lblRemoteHint.ForeColor = Color.Gray;
             lblRemoteHint.Font = new Font("Microsoft YaHei UI", 8.5f);
 
@@ -902,63 +921,72 @@ namespace DshLauncher
             return ip == null ? null : "局域网地址：" + ip + "/";
         }
 
-        // 同步调 tailscale CLI 取 MagicDNS 域名（Self.DNSName），失败返回 null。
-        private static string QueryTailscaleDnsName()
+        // 带超时地运行外部命令并捕获输出。stdout/stderr 异步读取，
+        // 超时杀进程返回 null，避免 CLI 卡住时 ReadToEnd 永久阻塞。
+        private static string RunCaptureWithTimeout(string exe, string args, int timeoutMs)
         {
             try
             {
-                string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe");
-                if (!File.Exists(exe)) return null;
-                ProcessStartInfo psi = new ProcessStartInfo(exe, "status --json");
+                ProcessStartInfo psi = new ProcessStartInfo(exe, args);
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 using (Process proc = Process.Start(psi))
                 {
-                    string output = proc.StandardOutput.ReadToEnd();
-                    if (!proc.WaitForExit(5000)) { try { proc.Kill(); } catch { } return null; }
-                    return ParseTailscaleDnsName(output);
+                    StringBuilder sb = new StringBuilder();
+                    proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) { lock (sb) sb.AppendLine(e.Data); }
+                    };
+                    proc.ErrorDataReceived += delegate { };
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    if (!proc.WaitForExit(timeoutMs))
+                    {
+                        try { proc.Kill(); } catch { }
+                        return null;
+                    }
+                    proc.WaitForExit(); // 等异步读取收尾
+                    lock (sb) return sb.ToString();
                 }
             }
             catch { return null; }
         }
 
+        // 同步调 tailscale CLI 取 MagicDNS 域名（Self.DNSName），失败/超时返回 null。
+        private static string QueryTailscaleDnsName()
+        {
+            string exe = TailscaleExePath();
+            if (!File.Exists(exe)) return null;
+            string output = RunCaptureWithTimeout(exe, "status --json", 3000);
+            return output == null ? null : ParseTailscaleDnsName(output);
+        }
 
         private static string TailscaleExePath()
         {
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe");
         }
 
-        // 0 检测中 1 未安装 2 已安装未登录/未连接 3 已连接
+        // 0 检测中 1 未安装 2 已安装未登录/未连接（含 CLI 超时/无响应） 3 已连接
         private static int DetectTailscaleState()
         {
             string exe = TailscaleExePath();
             if (!File.Exists(exe)) return 1;
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo(exe, "status --json");
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                using (Process proc = Process.Start(psi))
-                {
-                    string output = proc.StandardOutput.ReadToEnd();
-                    if (!proc.WaitForExit(5000)) { try { proc.Kill(); } catch { } return 2; }
-                    if (output.IndexOf("\"BackendState\": \"Running\"") >= 0 || output.IndexOf("\"BackendState\":\"Running\"") >= 0) return 3;
-                    return 2;
-                }
-            }
-            catch { return 2; }
+            string output = RunCaptureWithTimeout(exe, "status --json", 4000);
+            if (output == null) return 2;
+            if (output.IndexOf("\"BackendState\": \"Running\"") >= 0 || output.IndexOf("\"BackendState\":\"Running\"") >= 0) return 3;
+            return 2;
         }
 
         private void RefreshTailscaleStatus()
         {
-            if (lblTailscaleStatus == null || tailscaleBusy) return;
+            if (lblTailscaleStatus == null || tailscaleBusy || tailscaleChecking) return;
+            tailscaleChecking = true;
             Thread t = new Thread(delegate()
             {
                 int state = DetectTailscaleState();
+                tailscaleChecking = false;
                 try
                 {
                     BeginInvoke((MethodInvoker)delegate
@@ -967,26 +995,27 @@ namespace DshLauncher
                         if (lblTailscaleStatus == null) return;
                         if (state == 1)
                         {
-                            lblTailscaleStatus.Size = new Size(270, 20);
-                            lblTailscaleStatus.Text = "未检测到 Tailscale，Tailscale 远程访问不可用";
-                            lblTailscaleStatus.Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
-                            btnTailscale.Text = "一键安装 Tailscale";
+                            lblTailscaleStatus.Text = "Tailscale：未安装";
+                            btnTailscale.Text = "快捷安装";
                             btnTailscale.Visible = true;
                             btnTailscale.Enabled = true;
+                            btnTailscaleUninstall.Visible = false;
                         }
                         else if (state == 2)
                         {
-                            lblTailscaleStatus.Size = new Size(270, 20);
-                            lblTailscaleStatus.Text = "Tailscale 已安装，未登录/未连接";
-                            btnTailscale.Text = "打开 Tailscale 登录";
+                            lblTailscaleStatus.Text = "Tailscale：未连接";
+                            btnTailscale.Text = "打开 Tailscale";
                             btnTailscale.Visible = true;
                             btnTailscale.Enabled = true;
+                            btnTailscaleUninstall.Visible = true;
+                            btnTailscaleUninstall.Enabled = true;
                         }
                         else
                         {
-                            lblTailscaleStatus.Size = new Size(270, 20);
                             lblTailscaleStatus.Text = "Tailscale：已连接";
                             btnTailscale.Visible = false;
+                            btnTailscaleUninstall.Visible = true;
+                            btnTailscaleUninstall.Enabled = true;
                         }
                     });
                 }
@@ -1009,12 +1038,84 @@ namespace DshLauncher
                 string gui = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale-ipn.exe");
                 if (File.Exists(gui)) Process.Start(gui);
                 else Process.Start(TailscaleExePath(), "up");
-                Log("已打开 Tailscale，请登录与手机相同的账号");
+                Log("已打开 Tailscale，登录与连接请在 Tailscale 本身操作（与手机同一账号）");
             }
             catch (Exception ex) { Log("打开 Tailscale 失败：" + ex.Message); }
         }
 
-        // 一键安装：官方地址下载到数据目录，校验签名后静默安装（UAC 由系统弹窗）。
+        // 快捷卸载：只调起 Tailscale 官方卸载程序，不干涉其账号与配置。
+        private void UninstallTailscale()
+        {
+            if (tailscaleBusy) return;
+            if (MessageBox.Show("将打开 Tailscale 官方卸载程序。\n启动器只提供快捷入口，不管理 Tailscale 的账号与连接。\n\n是否继续？", "DeepSeek 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            try
+            {
+                string uninstall = FindTailscaleUninstallString();
+                if (string.IsNullOrEmpty(uninstall))
+                {
+                    MessageBox.Show(this, "没有找到 Tailscale 的卸载入口，可在 Windows「设置 → 应用」里卸载。", "DeepSeek 启动器", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                ProcessStartInfo psi;
+                string trimmed = uninstall.Trim();
+                if (trimmed.StartsWith("\""))
+                {
+                    int end = trimmed.IndexOf("\"", 1);
+                    psi = new ProcessStartInfo(trimmed.Substring(1, end - 1), trimmed.Substring(end + 1).Trim());
+                }
+                else
+                {
+                    int sp = trimmed.IndexOf(' ');
+                    psi = sp > 0
+                        ? new ProcessStartInfo(trimmed.Substring(0, sp), trimmed.Substring(sp + 1).Trim())
+                        : new ProcessStartInfo(trimmed);
+                }
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                Process.Start(psi);
+                Log("已打开 Tailscale 官方卸载程序");
+            }
+            catch (Exception ex) { Log("打开 Tailscale 卸载程序失败：" + ex.Message); }
+        }
+
+        private static string FindTailscaleUninstallString()
+        {
+            string[] roots = new string[]
+            {
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+                "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+            };
+            foreach (string root in roots)
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(root))
+                    {
+                        if (k == null) continue;
+                        foreach (string name in k.GetSubKeyNames())
+                        {
+                            using (RegistryKey sub = k.OpenSubKey(name))
+                            {
+                                if (sub == null) continue;
+                                string display = sub.GetValue("DisplayName") as string;
+                                if (display != null && display.IndexOf("Tailscale", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    string quiet = sub.GetValue("QuietUninstallString") as string;
+                                    if (!string.IsNullOrEmpty(quiet)) return quiet;
+                                    string normal = sub.GetValue("UninstallString") as string;
+                                    if (!string.IsNullOrEmpty(normal)) return normal;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        // 快捷安装：官方地址下载到数据目录，校验签名后静默安装（UAC 由系统弹窗）。
+        // 只负责把官方安装包跑起来，不管理 Tailscale 的账号与连接。
         private void InstallTailscale()
         {
             if (tailscaleBusy) return;
@@ -1065,7 +1166,7 @@ namespace DshLauncher
                     {
                         BeginInvoke((MethodInvoker)delegate
                         {
-                            Log(state == 1 ? "Tailscale 安装未完成，可重试一键安装" : "Tailscale 安装完成，请登录与手机相同的账号");
+                            Log(state == 1 ? "Tailscale 安装未完成，可重试快捷安装" : "Tailscale 安装完成，登录与连接请在 Tailscale 本身操作");
                             RefreshTailscaleStatus();
                             ReloadLanIps(true);
                             if (state != 1) OpenTailscaleLogin();
@@ -1080,8 +1181,8 @@ namespace DshLauncher
                     {
                         BeginInvoke((MethodInvoker)delegate
                         {
-                            Log("一键安装 Tailscale 失败：" + ex.Message);
-                            MessageBox.Show(this, "一键安装 Tailscale 失败：" + ex.Message + "\n可到 tailscale.com/download 手动下载安装。", "DeepSeek 启动器", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            Log("快捷安装 Tailscale 失败：" + ex.Message);
+                            MessageBox.Show(this, "快捷安装 Tailscale 失败：" + ex.Message + "\n可到 tailscale.com/download 手动下载安装。", "DeepSeek 启动器", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                             RefreshTailscaleStatus();
                         });
                     }
