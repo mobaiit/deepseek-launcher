@@ -862,7 +862,7 @@ namespace DshLauncher
             };
             pageRemote.Controls.Add(btnNotifyTest);
 
-            lblRemoteHint = MakeRemoteLabel("启动器仅提供 Tailscale 快捷安装/卸载入口，不管理其账号与连接。首次使用请先在本机创建管理员；局域网打不开请允许防火墙、关闭 AP 隔离。", 474, false);
+            lblRemoteHint = MakeRemoteLabel("启动器仅提供 Tailscale 快捷安装/卸载入口，不管理其账号与连接。局域网打不开请允许防火墙、关闭 AP 隔离。", 472, false);
             lblRemoteHint.Size = new Size(402, 34);
             lblRemoteHint.ForeColor = Color.Gray;
             lblRemoteHint.Font = new Font("Microsoft YaHei UI", 8.5f);
@@ -997,6 +997,7 @@ namespace DshLauncher
                         {
                             lblTailscaleStatus.Text = "Tailscale：未安装";
                             btnTailscale.Text = "快捷安装";
+                            btnTailscale.Location = new Point(308, 248); // 单按钮右对齐
                             btnTailscale.Visible = true;
                             btnTailscale.Enabled = true;
                             btnTailscaleUninstall.Visible = false;
@@ -1005,6 +1006,7 @@ namespace DshLauncher
                         {
                             lblTailscaleStatus.Text = "Tailscale：未连接";
                             btnTailscale.Text = "打开 Tailscale";
+                            btnTailscale.Location = new Point(190, 248);
                             btnTailscale.Visible = true;
                             btnTailscale.Enabled = true;
                             btnTailscaleUninstall.Visible = true;
